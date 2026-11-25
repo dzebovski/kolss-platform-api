@@ -283,6 +283,16 @@ func TestTasksV2DB(t *testing.T) {
 		t.Fatalf("counts must not include no-next-step leads while they are off: %d %v", code, counts)
 	}
 
+	// A comment reminder written without an explicit assignee belongs to the lead's manager, so it
+	// shows up in that manager's feed (and in "All" filtered by them) instead of nobody's.
+	mustExec(t, pool, `insert into public.lead_events (lead_id, actor_id, event_type, event_category, comment, new_value) values ($1,$2,'comment_added','comment','Offer sent',$3)`,
+		autoLead, boris.ID, map[string]any{"callback_due_at": day(-1) + "T10:00:00Z"})
+	code, out = call(anna, server.handleListTasks, http.MethodGet, "/v1/tasks?view=my_day&kinds=comment", "", nil, nil)
+	autoItems, _ = out["items"].([]any)
+	if code != http.StatusOK || len(autoItems) != 1 || autoItems[0].(map[string]any)["assigneeId"] != anna.ID.String() {
+		t.Fatalf("unassigned comment reminder must fall back to the lead manager: %d %v", code, out)
+	}
+
 	// v1 keeps working: a status-only PATCH and the dashboard section query still run.
 	if code, out := patch(anna, linked, 1, `{"status":"canceled"}`); code != http.StatusOK || out["status"] != "canceled" {
 		t.Fatalf("v1 status patch: %d %v", code, out)

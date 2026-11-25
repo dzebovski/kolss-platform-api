@@ -2743,7 +2743,7 @@ components:
           description: >
             Source chip. Manual tasks: `list` when on a task list, `comment` when linked to a lead / project / client
             (the boards call them "Task from comment"), else `personal`. Automatic items: `call` (call-back / thinking reminder),
-            `comment` (comment reminder), `visit`, `nonext` (lead with no next step; not returned while switched off).
+            `comment` (comment reminder; assigned to the comment's assignee, else the lead's manager), `visit`, `nonext` (lead with no next step; not returned while switched off).
         subKind: { type: string, description: 'task, callback, thinking, comment, showroom, measurement, office_work or no_next_step.' }
         title: { type: [string, 'null'], description: Null for automatic items without their own text; the CRM derives it from `subKind`. }
         note: { type: [string, 'null'] }

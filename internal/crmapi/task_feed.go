@@ -120,7 +120,7 @@ var taskFeedSourceSQL = `with source_rows as (
 	 case when reminder.kind='comment' then 'comment' else 'call' end, reminder.kind,
 	 case when reminder.kind='comment' then event.comment else null end, null::text, reminder.due_at, null::text,
 	 o.id, o.code, o.name_uk, o.name_pl, o.timezone_name,
-	 case when reminder.kind='comment' then nullif(event.new_value->>'assigned_to','')::uuid else l.assigned_to end,
+	 case when reminder.kind='comment' then coalesce(nullif(event.new_value->>'assigned_to','')::uuid, l.assigned_to) else l.assigned_to end,
 	 case when reminder.kind='comment' then event.actor_id else null::uuid end,
 	 'open', false, null::bigint, reminder.action_at, null::timestamptz,
 	 null::uuid, l.id, null::uuid, null::uuid, l.name, l.reference_id, l.phone

@@ -211,7 +211,7 @@ func buildDashboardManagerTasksQuery(officeIDs []uuid.UUID, managerID, section s
 		 case reminder.kind when 'callback' then 'Передзвонити' when 'thinking' then 'Обдумати' else 'Коментар' end,
 		 case when reminder.kind='comment' then event.comment else null end, reminder.due_at,
 		 o.id,o.code,o.name_uk,o.name_pl,o.timezone_name,
-		 case when reminder.kind='comment' then nullif(event.new_value->>'assigned_to','')::uuid else l.assigned_to end,
+		 case when reminder.kind='comment' then coalesce(nullif(event.new_value->>'assigned_to','')::uuid, l.assigned_to) else l.assigned_to end,
 		 l.id,l.name,l.phone,'open',null::bigint,reminder.action_at
 		from public.leads l join public.offices o on o.id=l.office_id
 		cross join lateral ` + leadcohorts.ActiveReminderCandidatesSQL + ` reminder
