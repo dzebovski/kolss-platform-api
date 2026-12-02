@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.45.0
+  version: 2.46.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -157,6 +157,7 @@ paths:
         - { name: v2Status, in: query, style: form, explode: false, description: CRM v2 status, OR'd together; leads with a legacy v1 status (v2_status null) never match, schema: { type: array, items: { $ref: '#/components/schemas/V2LeadStatus' } } }
         - { name: createdFrom, in: query, schema: { type: string, format: date }, description: 'First arrival day (inclusive), in the office time zone ("Custom" period).' }
         - { name: createdTo, in: query, schema: { type: string, format: date }, description: 'Last arrival day (inclusive), in the office time zone.' }
+        - { name: sort, in: query, schema: { type: string, enum: [created, activity], default: created }, description: '(2.46.0) created = newest arrivals first; activity = most recent activity (arrival or newest event) first, and days/createdFrom/createdTo then bound the last activity instead of the arrival.' }
       responses:
         '200':
           description: Cursor-paginated leads
@@ -205,6 +206,7 @@ paths:
         - { name: v2Status, in: query, style: form, explode: false, description: CRM v2 status, OR'd together; leads with a legacy v1 status (v2_status null) never match, schema: { type: array, items: { $ref: '#/components/schemas/V2LeadStatus' } } }
         - { name: createdFrom, in: query, schema: { type: string, format: date }, description: 'First arrival day (inclusive), in the office time zone ("Custom" period).' }
         - { name: createdTo, in: query, schema: { type: string, format: date }, description: 'Last arrival day (inclusive), in the office time zone.' }
+        - { name: sort, in: query, schema: { type: string, enum: [created, activity], default: created }, description: '(2.46.0) created = newest arrivals first; activity = most recent activity (arrival or newest event) first, and days/createdFrom/createdTo then bound the last activity instead of the arrival.' }
       responses:
         '200':
           description: Chip counts
@@ -1206,6 +1208,7 @@ paths:
           in: query
           description: Comma-separated project statuses.
           schema: { type: string }
+        - { name: sort, in: query, schema: { type: string, enum: [created, activity], default: created }, description: '(2.46.0) created = newest first; activity = most recent lastActivityAt first.' }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
         - { name: cursor, in: query, schema: { type: string } }
       responses:
@@ -3086,7 +3089,7 @@ components:
     ProjectListItem:
       type: object
       additionalProperties: false
-      required: [id, leadId, clientId, code, clientName, products, status, projectType, eventDate, eventTime, manager, designer, estimate, paidTotals, createdAt, lastComment]
+      required: [id, leadId, clientId, code, clientName, products, status, projectType, eventDate, eventTime, manager, designer, estimate, paidTotals, createdAt, lastActivityAt, lastComment]
       properties:
         id: { type: string, format: uuid }
         leadId: { type: string, format: uuid }
@@ -3111,6 +3114,7 @@ components:
           description: Sum of the payments per currency (2.43.0).
           items: { $ref: '#/components/schemas/ProjectMoney' }
         createdAt: { type: string, format: date-time }
+        lastActivityAt: { type: string, format: date-time, description: Added in 2.46.0. }
         lastComment:
           oneOf:
             - { type: 'null' }

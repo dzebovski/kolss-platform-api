@@ -3,6 +3,7 @@ package crmapi
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -1173,5 +1174,26 @@ func TestCreateSourceKeepsManualChannel(t *testing.T) {
 	}
 	if system, channel := createSource("office"); system != "manual" || channel != "manual" {
 		t.Errorf("createSource(office) = %q, %q; want manual, manual", system, channel)
+	}
+}
+
+func TestLeadListWherePeriodFollowsSort(t *testing.T) {
+	actor := Actor{Role: "super_admin", IsActive: true, OfficeIDs: map[uuid.UUID]struct{}{}}
+	period := func(sort string) string {
+		t.Helper()
+		where, _, err := leadListWhere(actor, url.Values{"sort": {sort}, "days": {"7"}, "createdFrom": {"2026-11-01"}}, "")
+		if err != nil {
+			t.Fatalf("sort %q: %v", sort, err.message)
+		}
+		return strings.Join(where, " and ")
+	}
+	if got := period(""); strings.Contains(got, "lead_events") {
+		t.Errorf("created sort bounds activity: %s", got)
+	}
+	if got := period("activity"); strings.Count(got, leadLastActivitySQL) != 2 {
+		t.Errorf("activity sort must bound last activity in days and createdFrom: %s", got)
+	}
+	if _, _, err := leadListWhere(actor, url.Values{"sort": {"name"}}, ""); err == nil || err.fields["sort"] == "" {
+		t.Errorf("unknown sort accepted")
 	}
 }

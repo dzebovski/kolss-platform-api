@@ -186,12 +186,29 @@ const leadJSONExpression = `
 				group by lr.kind
 			) rx
 		), '[]'::jsonb),
-		'last_activity_at', greatest(
-			coalesce(l.source_created_at, l.created_at),
-			(select max(ae.created_at) from public.lead_events ae where ae.lead_id = l.id)
-		)
+		'last_activity_at', ` + leadLastActivitySQL + `
 	)
 `
+
+// leadLastActivitySQL is the lead's latest activity: arrival or its newest event. The list's
+// "activity" sort orders by it and applies the period filters to it.
+const leadLastActivitySQL = `greatest(
+			coalesce(l.source_created_at, l.created_at),
+			(select max(ae.created_at) from public.lead_events ae where ae.lead_id = l.id)
+		)`
+
+// leadListSortActivity reports whether the list is sorted by recent activity (`sort=activity`)
+// rather than by arrival (`sort=created`, the default).
+func leadListSortActivity(query url.Values) (bool, *leadListFilterError) {
+	switch strings.TrimSpace(query.Get("sort")) {
+	case "", "created":
+		return false, nil
+	case "activity":
+		return true, nil
+	default:
+		return false, &leadListFilterError{http.StatusBadRequest, "validation_error", "Invalid sort", map[string]string{"sort": "Must be created or activity"}}
+	}
+}
 
 type leadCursor struct {
 	CreatedAt time.Time
@@ -387,6 +404,16 @@ type leadListFilterError struct {
 // listLeads and leadFacets. skip leaves one chip filter out ("v2Status" or "rating"): each chip
 // group is counted without its own selection, as on the leads list design.
 func leadListWhere(actor Actor, query url.Values, skip string) ([]string, []any, *leadListFilterError) {
+	byActivity, sortErr := leadListSortActivity(query)
+	if sortErr != nil {
+		return nil, nil, sortErr
+	}
+	// The period filters bound the arrival time, or the last activity in the activity sort
+	// (as in the v1 list: "active within N days", so older leads with fresh activity stay).
+	periodSQL := "coalesce(l.source_created_at, l.created_at)"
+	if byActivity {
+		periodSQL = leadLastActivitySQL
+	}
 	where := []string{"true"}
 	args := []any{}
 	addArg := func(value any) string {
@@ -475,7 +502,7 @@ func leadListWhere(actor Actor, query url.Values, skip string) ([]string, []any,
 				return nil, nil, &leadListFilterError{http.StatusBadRequest, "validation_error", "Invalid date filter", map[string]string{bound.query: "Must be a date (YYYY-MM-DD)"}}
 			}
 			// Calendar day in the lead's office time zone, like the list date column.
-			where = append(where, "(coalesce(l.source_created_at, l.created_at) at time zone o.timezone_name)::date "+bound.op+" "+addArg(day.Format(time.DateOnly))+"::date")
+			where = append(where, "("+periodSQL+" at time zone o.timezone_name)::date "+bound.op+" "+addArg(day.Format(time.DateOnly))+"::date")
 		}
 	}
 	if search := strings.TrimSpace(query.Get("search")); search != "" {
@@ -486,7 +513,7 @@ func leadListWhere(actor Actor, query url.Values, skip string) ([]string, []any,
 		if err != nil || parsed < 1 || parsed > 3660 {
 			return nil, nil, &leadListFilterError{http.StatusBadRequest, "validation_error", "Invalid days filter", map[string]string{"days": "Must be an integer from 1 to 3660"}}
 		}
-		where = append(where, "coalesce(l.source_created_at, l.created_at) >= now() - make_interval(days => "+addArg(parsed)+")")
+		where = append(where, periodSQL+" >= now() - make_interval(days => "+addArg(parsed)+")")
 	}
 	archived := strings.TrimSpace(query.Get("archived"))
 	switch archived {
@@ -526,6 +553,11 @@ func (s *Server) handleListLeads(w http.ResponseWriter, r *http.Request) {
 		args = append(args, value)
 		return fmt.Sprintf("$%d", len(args))
 	}
+	// The cursor holds the sort key of the last row: arrival time, or last activity.
+	sortKey := "l.created_at"
+	if byActivity, _ := leadListSortActivity(r.URL.Query()); byActivity {
+		sortKey = leadLastActivitySQL
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("cursor")); raw != "" {
 		cursor, err := decodeLeadCursor(raw)
 		if err != nil {
@@ -534,15 +566,15 @@ func (s *Server) handleListLeads(w http.ResponseWriter, r *http.Request) {
 		}
 		createdArg := addArg(cursor.CreatedAt)
 		idArg := addArg(cursor.ID)
-		where = append(where, "(l.created_at, l.id) < ("+createdArg+", "+idArg+")")
+		where = append(where, "("+sortKey+", l.id) < ("+createdArg+"::timestamptz, "+idArg+"::uuid)")
 	}
 	args = append(args, limit+1)
-	query := `select ` + leadJSONExpression + `, l.created_at, l.id
+	query := `select ` + leadJSONExpression + `, ` + sortKey + `, l.id
 		from public.leads l
 		join public.offices o on o.id = l.office_id
 		left join public.profiles p on p.id = l.assigned_to
 		where ` + strings.Join(where, " and ") + `
-		order by l.created_at desc, l.id desc
+		order by 2 desc, l.id desc
 		limit $` + strconv.Itoa(len(args))
 	rows, err := s.pool.Query(r.Context(), query, args...)
 	if err != nil {

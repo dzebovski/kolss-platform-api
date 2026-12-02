@@ -324,6 +324,7 @@ var projectListItemSQL = `jsonb_build_object(
 			'estimate', ` + projectEstimateSQL + `,
 			'paidTotals', ` + projectPaidTotalsSQL + `,
 			'createdAt', p.created_at,
+			'lastActivityAt', p.last_activity_at,
 			'lastComment', (
 				select jsonb_build_object('text', e.comment, 'at', e.created_at)
 				from public.project_events e
@@ -347,6 +348,17 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		args = append(args, value)
 		return fmt.Sprintf("$%d", len(args))
 	}
+	// Newest first by default; `sort=activity` puts the most recently active first. The cursor
+	// holds the sort key of the last row.
+	sortKey := "p.created_at"
+	switch strings.TrimSpace(r.URL.Query().Get("sort")) {
+	case "", "created":
+	case "activity":
+		sortKey = "p.last_activity_at"
+	default:
+		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid sort", map[string]string{"sort": "Must be created or activity"})
+		return
+	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("cursor")); raw != "" {
 		cursor, err := decodeLeadCursor(raw)
 		if err != nil {
@@ -355,14 +367,14 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		createdArg := addArg(cursor.CreatedAt)
 		idArg := addArg(cursor.ID)
-		where = append(where, "(p.created_at, p.id) < ("+createdArg+", "+idArg+")")
+		where = append(where, "("+sortKey+", p.id) < ("+createdArg+", "+idArg+")")
 	}
 	args = append(args, limit+1)
 	rows, err := s.pool.Query(r.Context(), `
 		select `+projectListItemSQL+`,
-			p.created_at, p.id`+projectListFrom+`
+			`+sortKey+`, p.id`+projectListFrom+`
 		where `+strings.Join(where, " and ")+`
-		order by p.created_at desc, p.id desc
+		order by `+sortKey+` desc, p.id desc
 		limit $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		s.writeError(w, r, http.StatusInternalServerError, "projects_load_failed", "Could not load projects", nil)
