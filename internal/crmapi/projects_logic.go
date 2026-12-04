@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -474,4 +475,35 @@ func validateProjectComment(req projectCommentRequest) (string, map[string]strin
 		fields["text"] = "Must be at most 1000 characters"
 	}
 	return text, fields
+}
+
+// projectNameMaxLength matches the projects_name_check constraint.
+const projectNameMaxLength = 200
+
+// projectName trims the project's own name; empty means "no name" (the CRM shows the client).
+// It returns the validation message for the `name` field, or "".
+func projectName(raw *string) (*string, string) {
+	text := trimmedText(raw)
+	if text == "" {
+		return nil, ""
+	}
+	if utf8.RuneCountInString(text) > projectNameMaxLength {
+		return nil, fmt.Sprintf("Must be at most %d characters", projectNameMaxLength)
+	}
+	return &text, ""
+}
+
+// sameText reports whether two optional strings hold the same value.
+func sameText(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
+
+func textOrNil(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
 }

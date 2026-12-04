@@ -67,6 +67,7 @@ var projectDetailSQL = `
 		'clientId', p.client_id,
 		'officeId', p.office_id,
 		'code', l.reference_id,
+		'name', p.name,
 		'status', p.status,
 		'projectType', p.project_type,
 		'eventDate', p.event_date,
@@ -291,7 +292,7 @@ func projectListWhere(actor Actor, query map[string][]string, skip string) ([]st
 	}
 	if raw := get("q"); raw != "" {
 		like := addArg("%" + raw + "%")
-		where = append(where, "(l.name ilike "+like+" or l.phone ilike "+like+" or l.reference_id ilike "+like+" or cl.name ilike "+like+" or cl.phone ilike "+like+")")
+		where = append(where, "(p.name ilike "+like+" or l.name ilike "+like+" or l.phone ilike "+like+" or l.reference_id ilike "+like+" or cl.name ilike "+like+" or cl.phone ilike "+like+")")
 	}
 	return where, args, nil
 }
@@ -311,6 +312,7 @@ var projectListItemSQL = `jsonb_build_object(
 			'leadId', p.lead_id,
 			'clientId', p.client_id,
 			'code', l.reference_id,
+			'name', p.name,
 			'clientName', coalesce(nullif(cl.name, ''), l.name, ''),
 			'products', to_jsonb(l.products),
 			'status', p.status,
@@ -564,6 +566,7 @@ func (s *Server) handleProjectBoard(w http.ResponseWriter, r *http.Request) {
 const leadEventProjectCreatedEnabled = false
 
 type createProjectRequest struct {
+	Name        *string `json:"name"`
 	ProjectType *string `json:"projectType"`
 	ManagerID   *string `json:"managerId"`
 }
@@ -656,6 +659,10 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		managerID = &id
 	}
+	name, nameErr := projectName(req.Name)
+	if nameErr != "" {
+		fields["name"] = nameErr
+	}
 	if len(fields) > 0 {
 		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid project", fields)
 		return
@@ -663,7 +670,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 
 	const operation = "lead.project.create"
 	tx, key, ok := s.beginIdempotentTx(w, r, actor, operation,
-		leadID.String(), trimmedText(req.ProjectType), trimmedText(req.ManagerID))
+		leadID.String(), trimmedText(req.ProjectType), trimmedText(req.ManagerID), trimmedText(req.Name))
 	if !ok {
 		return
 	}
@@ -733,10 +740,10 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	status := projectFirstStatus()
 	var projectID uuid.UUID
 	if err := tx.QueryRow(r.Context(), `
-		insert into public.projects (lead_id, office_id, status, project_type, assigned_to, created_by)
-		values ($1,$2,$3,$4,$5,$6)
+		insert into public.projects (lead_id, office_id, status, project_type, assigned_to, created_by, name)
+		values ($1,$2,$3,$4,$5,$6,$7)
 		returning id
-	`, leadID, lead.OfficeID, status, projectType, managerID, actor.ID).Scan(&projectID); err != nil {
+	`, leadID, lead.OfficeID, status, projectType, managerID, actor.ID, name).Scan(&projectID); err != nil {
 		s.writeError(w, r, http.StatusInternalServerError, "project_create_failed", "Could not create the project", nil)
 		return
 	}
@@ -766,6 +773,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	newValue := map[string]any{"status": status, "managerId": managerID.String()}
 	if projectType != nil {
 		newValue["projectType"] = *projectType
+	}
+	if name != nil {
+		newValue["name"] = *name
 	}
 	if err := s.insertProjectEvent(r.Context(), tx, projectID, actor.ID, "created", nil, newValue, nil); err != nil {
 		s.writeError(w, r, http.StatusInternalServerError, "project_create_failed", "Could not create the project", nil)

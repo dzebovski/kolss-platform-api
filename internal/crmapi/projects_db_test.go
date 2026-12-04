@@ -83,10 +83,15 @@ func TestProjectsDB(t *testing.T) {
 	}
 
 	// Create: every project starts at `preliminary_estimate`; the lead becomes read-only (`project`).
+	// The project's own name never renames the lead (bug of 2026-12-04).
+	var leadNameBefore string
+	if err := pool.QueryRow(ctx, `select name from public.leads where id=$1`, leadID).Scan(&leadNameBefore); err != nil {
+		t.Fatal(err)
+	}
 	createKey := uuid.NewString()
 	code, project := call(manager, server.handleCreateProject, http.MethodPost, "/", map[string]string{"leadId": leadID.String()},
-		`{"projectType":"measure"}`, map[string]string{"Idempotency-Key": createKey})
-	if code != http.StatusCreated || project["status"] != "preliminary_estimate" || project["code"] == "" {
+		`{"projectType":"measure","name":"  Kuchnia narożna  "}`, map[string]string{"Idempotency-Key": createKey})
+	if code != http.StatusCreated || project["status"] != "preliminary_estimate" || project["code"] == "" || project["name"] != "Kuchnia narożna" {
 		t.Fatalf("create: %d %v", code, project)
 	}
 	projectID := project["id"].(string)
@@ -95,7 +100,7 @@ func TestProjectsDB(t *testing.T) {
 		t.Fatalf("manager must edit: %v", project["permissions"])
 	}
 	if code, replay := call(manager, server.handleCreateProject, http.MethodPost, "/", map[string]string{"leadId": leadID.String()},
-		`{"projectType":"measure"}`, map[string]string{"Idempotency-Key": createKey}); code != http.StatusCreated || replay["id"] != projectID {
+		`{"projectType":"measure","name":"  Kuchnia narożna  "}`, map[string]string{"Idempotency-Key": createKey}); code != http.StatusCreated || replay["id"] != projectID {
 		t.Fatalf("idempotent replay: %d %v", code, replay)
 	}
 	if code, res := call(manager, server.handleCreateProject, http.MethodPost, "/", map[string]string{"leadId": leadID.String()}, `{}`, idem()); code != http.StatusConflict || res["code"] != "project_exists" {
@@ -103,8 +108,12 @@ func TestProjectsDB(t *testing.T) {
 	}
 	var v2Status string
 	var linked uuid.UUID
-	if err := pool.QueryRow(ctx, `select v2_status, converted_project_id from public.leads where id=$1`, leadID).Scan(&v2Status, &linked); err != nil || v2Status != "project" || linked.String() != projectID {
+	var leadNameAfter string
+	if err := pool.QueryRow(ctx, `select v2_status, converted_project_id, name from public.leads where id=$1`, leadID).Scan(&v2Status, &linked, &leadNameAfter); err != nil || v2Status != "project" || linked.String() != projectID {
 		t.Fatalf("lead link: %s %s %v", v2Status, linked, err)
+	}
+	if leadNameAfter != leadNameBefore {
+		t.Fatalf("lead renamed by project: %q -> %q", leadNameBefore, leadNameAfter)
 	}
 	// Activities on the lead are refused, comments are not.
 	activity := func(body string) int {
@@ -307,6 +316,22 @@ func TestProjectsDB(t *testing.T) {
 	code, card = call(manager, server.handleUpdateProjectDetails, http.MethodPatch, "/", pid, `{"designerId":null}`, nil)
 	if code != http.StatusOK || card["designer"] != nil {
 		t.Fatalf("designer clear: %d %v", code, card)
+	}
+
+	// Name: edited and cleared through details; the lead keeps its name.
+	if code, res := call(manager, server.handleUpdateProjectDetails, http.MethodPatch, "/", pid, `{"name":"`+strings.Repeat("a", 201)+`"}`, nil); code != http.StatusBadRequest || fieldErr(res, "name") == "" {
+		t.Fatalf("name too long: %d %v", code, res)
+	}
+	code, card = call(manager, server.handleUpdateProjectDetails, http.MethodPatch, "/", pid, `{"name":"Szafa"}`, nil)
+	if code != http.StatusOK || card["name"] != "Szafa" {
+		t.Fatalf("name: %d %v", code, card)
+	}
+	code, card = call(manager, server.handleUpdateProjectDetails, http.MethodPatch, "/", pid, `{"name":"  "}`, nil)
+	if code != http.StatusOK || card["name"] != nil {
+		t.Fatalf("name clear: %d %v", code, card)
+	}
+	if err := pool.QueryRow(ctx, `select name from public.leads where id=$1`, leadID).Scan(&leadNameAfter); err != nil || leadNameAfter != leadNameBefore {
+		t.Fatalf("lead renamed by details: %q %v", leadNameAfter, err)
 	}
 
 	// Lead info through the project: the manager edits the linked lead; a colleague cannot.

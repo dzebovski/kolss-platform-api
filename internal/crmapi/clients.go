@@ -133,6 +133,7 @@ var clientCardSQL = `
 				'id', y.id,
 				'leadId', y.lead_id,
 				'code', yl.reference_id,
+				'name', y.name,
 				'title', to_jsonb(yl.products),
 				'status', y.status,
 				'projectType', y.project_type,

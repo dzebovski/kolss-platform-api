@@ -107,11 +107,13 @@ func (s *Server) recordMeasurementVisit(ctx context.Context, tx pgx.Tx, actorID,
 		map[string]any{"appointmentId": appointmentID.String(), "startsAt": startsAt}, nil)
 }
 
-// ---- details: manager, designer --------------------------------------------------------------
+// ---- details: name, manager, designer --------------------------------------------------------
 
 // projectDetailsRequest keeps raw values so "absent" and null differ: designerId null clears the
-// designer, an absent key leaves it. managerId cannot be cleared.
+// designer and name null (or blank) clears the name, an absent key leaves it. managerId cannot be
+// cleared.
 type projectDetailsRequest struct {
+	Name       json.RawMessage `json:"name"`
 	ManagerID  json.RawMessage `json:"managerId"`
 	DesignerID json.RawMessage `json:"designerId"`
 }
@@ -125,7 +127,19 @@ func (s *Server) handleUpdateProjectDetails(w http.ResponseWriter, r *http.Reque
 	}
 	fields := map[string]string{}
 	var managerID, designerID *uuid.UUID
-	setManager, setDesigner := req.ManagerID != nil, req.DesignerID != nil
+	setManager, setDesigner, setName := req.ManagerID != nil, req.DesignerID != nil, req.Name != nil
+	var name *string
+	if setName && string(req.Name) != "null" {
+		var text string
+		if json.Unmarshal(req.Name, &text) != nil {
+			fields["name"] = "Must be a string or null"
+		} else {
+			var message string
+			if name, message = projectName(&text); message != "" {
+				fields["name"] = message
+			}
+		}
+	}
 	parseID := func(raw json.RawMessage, field string, nullable bool) *uuid.UUID {
 		if string(raw) == "null" {
 			if !nullable {
@@ -150,8 +164,8 @@ func (s *Server) handleUpdateProjectDetails(w http.ResponseWriter, r *http.Reque
 	if setDesigner {
 		designerID = parseID(req.DesignerID, "designerId", true)
 	}
-	if !setManager && !setDesigner {
-		fields["managerId"] = "Send managerId or designerId"
+	if !setManager && !setDesigner && !setName {
+		fields["managerId"] = "Send name, managerId or designerId"
 	}
 	if len(fields) > 0 {
 		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid details", fields)
@@ -169,7 +183,8 @@ func (s *Server) handleUpdateProjectDetails(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var oldDesigner *uuid.UUID
-	if err := tx.QueryRow(r.Context(), `select designer_id from public.projects where id = $1`, h.ID).Scan(&oldDesigner); err != nil {
+	var oldName *string
+	if err := tx.QueryRow(r.Context(), `select designer_id, name from public.projects where id = $1`, h.ID).Scan(&oldDesigner, &oldName); err != nil {
 		s.projectFail(w, r)
 		return
 	}
@@ -204,13 +219,17 @@ func (s *Server) handleUpdateProjectDetails(w http.ResponseWriter, r *http.Reque
 	if setDesigner && !sameUUID(oldDesigner, designerID) {
 		oldValue["designerId"], newValue["designerId"] = idText(oldDesigner), idText(designerID)
 	}
+	if setName && !sameText(oldName, name) {
+		oldValue["name"], newValue["name"] = textOrNil(oldName), textOrNil(name)
+	}
 	if len(newValue) > 0 {
 		if _, err := tx.Exec(r.Context(), `
 			update public.projects
 			set assigned_to = case when $2::boolean then $3::uuid else assigned_to end,
-			    designer_id = case when $4::boolean then $5::uuid else designer_id end
+			    designer_id = case when $4::boolean then $5::uuid else designer_id end,
+			    name = case when $6::boolean then $7::text else name end
 			where id = $1
-		`, h.ID, setManager, managerID, setDesigner, designerID); err != nil {
+		`, h.ID, setManager, managerID, setDesigner, designerID, setName, name); err != nil {
 			s.projectFail(w, r)
 			return
 		}

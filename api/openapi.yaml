@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.46.0
+  version: 2.47.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -1201,7 +1201,7 @@ paths:
       summary: Projects list (CRM v2), newest first
       security: [{ bearerAuth: [] }]
       parameters:
-        - { name: q, in: query, schema: { type: string }, description: "Matches the client name, phone or code." }
+        - { name: q, in: query, schema: { type: string }, description: "Matches the project name (2.47.0), client name, phone or code." }
         - { name: managerId, in: query, schema: { type: string, format: uuid } }
         - { name: officeId, in: query, schema: { type: string, format: uuid } }
         - name: status
@@ -1298,10 +1298,11 @@ paths:
     patch:
       tags: [Projects]
       operationId: updateProjectDetails
-      summary: Edit details - manager and designer (2.36.0)
+      summary: Edit details - name, manager and designer (2.36.0, name 2.47.0)
       description: >
-        Partial: send `managerId` (cannot be cleared) and/or `designerId` (`null` clears it). Both must be
-        active members of the project's office. Writes `details_updated` with the old and new ids.
+        Partial: send `name` (`null` or blank clears it), `managerId` (cannot be cleared) and/or `designerId`
+        (`null` clears it). Manager and designer must be active members of the project's office. Writes
+        `details_updated` with the old and new values of what changed.
         Only the project manager and admins (`403 project_edit_forbidden`); a cancelled project is
         read-only (`409 project_cancelled`).
       security: [{ bearerAuth: [] }]
@@ -3002,6 +3003,7 @@ components:
         - clientId
         - officeId
         - code
+        - name
         - status
         - projectType
         - eventDate
@@ -3026,6 +3028,7 @@ components:
         clientId: { type: [string, 'null'], format: uuid, description: "The client (added in 2.35.0); open it with GET /v1/clients/{clientId}." }
         officeId: { type: string, format: uuid }
         code: { type: string, description: The lead's reference id (client code). }
+        name: { type: [string, 'null'], maxLength: 200, description: "The project's own name (2.47.0); null when not set, then show the client's name." }
         status: { $ref: '#/components/schemas/ProjectStatus' }
         projectType:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ProjectType' }]
@@ -3089,12 +3092,13 @@ components:
     ProjectListItem:
       type: object
       additionalProperties: false
-      required: [id, leadId, clientId, code, clientName, products, status, projectType, eventDate, eventTime, manager, designer, estimate, paidTotals, createdAt, lastActivityAt, lastComment]
+      required: [id, leadId, clientId, code, name, clientName, products, status, projectType, eventDate, eventTime, manager, designer, estimate, paidTotals, createdAt, lastActivityAt, lastComment]
       properties:
         id: { type: string, format: uuid }
         leadId: { type: string, format: uuid }
         clientId: { type: [string, 'null'], format: uuid, description: Added in 2.35.0. }
         code: { type: string }
+        name: { type: [string, 'null'], maxLength: 200, description: "The project's own name (2.47.0); null when not set, then show the client's name." }
         clientName: { type: string }
         products: { type: array, items: { type: string }, description: Product tags of the lead. }
         status: { $ref: '#/components/schemas/ProjectStatus' }
@@ -3197,11 +3201,12 @@ components:
     ClientProjectRow:
       type: object
       additionalProperties: false
-      required: [id, leadId, code, title, status, projectType, createdAt, manager, contract]
+      required: [id, leadId, code, name, title, status, projectType, createdAt, manager, contract]
       properties:
         id: { type: string, format: uuid }
         leadId: { type: string, format: uuid }
         code: { type: string, description: The lead's code. }
+        name: { type: [string, 'null'], maxLength: 200, description: "The project's own name (2.47.0); null when not set, then show the client's name." }
         title: { type: array, items: { type: string }, description: Product tags of the lead. }
         status: { $ref: '#/components/schemas/ProjectStatus' }
         projectType:
@@ -3344,6 +3349,10 @@ components:
       additionalProperties: false
       description: Send `{}` to take everything from the lead.
       properties:
+        name:
+          type: [string, 'null']
+          maxLength: 200
+          description: "(2.47.0) The project's own name, trimmed; blank or null = no name. The lead's name is not changed."
         projectType:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ProjectType' }]
         managerId:
@@ -3402,6 +3411,7 @@ components:
       additionalProperties: false
       minProperties: 1
       properties:
+        name: { type: [string, 'null'], maxLength: 200, description: "(2.47.0) The project's own name, trimmed; null or blank clears it." }
         managerId: { type: string, format: uuid }
         designerId: { type: [string, 'null'], format: uuid, description: "null clears the designer." }
     UpdateProjectEstimateRequest:

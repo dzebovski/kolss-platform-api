@@ -1,6 +1,7 @@
 package crmapi
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -185,5 +186,24 @@ func TestCanEditProject(t *testing.T) {
 		if got := tc.actor.CanEditProject(tc.office, &manager); got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestProjectName(t *testing.T) {
+	text := func(value string) *string { return &value }
+	if got, msg := projectName(nil); got != nil || msg != "" {
+		t.Fatalf("nil: got %v %q", got, msg)
+	}
+	if got, msg := projectName(text("   ")); got != nil || msg != "" {
+		t.Fatalf("blank: got %v %q", got, msg)
+	}
+	if got, msg := projectName(text("  Kuchnia Legionowo ")); got == nil || *got != "Kuchnia Legionowo" || msg != "" {
+		t.Fatalf("trim: got %v %q", got, msg)
+	}
+	if _, msg := projectName(text(strings.Repeat("ż", projectNameMaxLength))); msg != "" {
+		t.Fatalf("max runes rejected: %q", msg)
+	}
+	if got, msg := projectName(text(strings.Repeat("a", projectNameMaxLength+1))); got != nil || msg == "" {
+		t.Fatalf("too long accepted: %v", got)
 	}
 }
