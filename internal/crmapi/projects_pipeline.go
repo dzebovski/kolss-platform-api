@@ -17,6 +17,7 @@ import (
 //	PATCH  /v1/projects/{projectId}/lead-info                patches the linked lead's info (no copy, Q-P12)
 //	PUT    /v1/projects/{projectId}/estimate                 preliminary estimate total (or clear it)
 //	POST   /v1/projects/{projectId}/comments                 comment (any user with office access)
+//	PATCH  /v1/projects/{projectId}/comments/{eventId}       edit a comment (its author, super admin)
 //	PATCH  /v1/projects/{projectId}/payments/{paymentId}     edit a payment
 //	DELETE /v1/projects/{projectId}/payments/{paymentId}     delete a payment
 //
@@ -90,6 +91,84 @@ func (s *Server) handleAddProjectComment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusCreated, raw)
+}
+
+// handleUpdateProjectComment rewrites a comment's text in place (2.48.0). Only its author, while
+// they still have access to the project's office, and super admin may edit it — the same rule as
+// lead timeline entries. The previous text goes to old_value.edits and new_value gets
+// editedAt / editedBy, so the card can mark the comment as edited and nothing is lost.
+func (s *Server) handleUpdateProjectComment(w http.ResponseWriter, r *http.Request) {
+	actor, _ := actorFromContext(r.Context())
+	eventID, err := uuid.Parse(r.PathValue("eventId"))
+	if err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid comment id", nil)
+		return
+	}
+	var req projectCommentRequest
+	if err := decodeJSON(w, r, 16*1024, &req); err != nil {
+		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid comment", nil)
+		return
+	}
+	text, fields := validateProjectComment(req)
+	if len(fields) > 0 {
+		s.writeError(w, r, http.StatusBadRequest, "validation_error", "Invalid comment", fields)
+		return
+	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		s.projectFail(w, r)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	h, ok := s.loadOfficeProject(w, r, tx, actor)
+	if !ok {
+		return
+	}
+	if h.Status == projectStatusCancelled {
+		s.writeError(w, r, http.StatusConflict, "project_cancelled", "The project is cancelled — restore it first", nil)
+		return
+	}
+	var authorID *uuid.UUID
+	var current *string
+	err = tx.QueryRow(r.Context(), `
+		select actor_id, comment from public.project_events
+		where id = $1 and project_id = $2 and event_type = 'comment'
+		for update
+	`, eventID, h.ID).Scan(&authorID, &current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.writeError(w, r, http.StatusNotFound, "comment_not_found", "Comment not found", nil)
+		return
+	}
+	if err != nil {
+		s.projectFail(w, r)
+		return
+	}
+	author := uuid.Nil
+	if authorID != nil {
+		author = *authorID
+	}
+	if !actor.CanMutateLeadEvent(h.OfficeID, author) {
+		s.writeError(w, r, http.StatusForbidden, "comment_edit_forbidden", "Only the author can edit this comment", nil)
+		return
+	}
+	if current != nil && *current == text {
+		s.commitAndRespond(w, r, tx, actor, h, http.StatusOK)
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `
+		update public.project_events
+		set comment = $2,
+		    old_value = jsonb_set(coalesce(old_value, '{}'::jsonb), '{edits}',
+		      coalesce(old_value->'edits', '[]'::jsonb) ||
+		      jsonb_build_array(jsonb_build_object('text', comment, 'editedAt', now(), 'editedBy', $3::uuid))),
+		    new_value = coalesce(new_value, '{}'::jsonb) ||
+		      jsonb_build_object('editedAt', now(), 'editedBy', $3::uuid)
+		where id = $1
+	`, eventID, text, actor.ID); err != nil {
+		s.projectFail(w, r)
+		return
+	}
+	s.commitAndRespond(w, r, tx, actor, h, http.StatusOK)
 }
 
 // recordMeasurementVisit writes the project timeline entry for a measurement appointment that was

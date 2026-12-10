@@ -160,6 +160,7 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Patch("/v1/projects/{projectId}/lead-info", s.handleUpdateProjectLeadInfo)
 			r.Put("/v1/projects/{projectId}/estimate", s.handleUpdateProjectEstimate)
 			r.Post("/v1/projects/{projectId}/comments", s.handleAddProjectComment)
+			r.Patch("/v1/projects/{projectId}/comments/{eventId}", s.handleUpdateProjectComment)
 			r.Get("/v1/projects/{projectId}/timeline", s.handleListProjectTimeline)
 			r.Get("/v1/projects/{projectId}/activities", s.handleListProjectActivities)
 			r.Post("/v1/projects/{projectId}/status", s.handleChangeProjectStatus)
@@ -289,6 +290,7 @@ var crmCORSRoutePatterns = []string{
 	"/v1/projects/{projectId}/lead-info",
 	"/v1/projects/{projectId}/estimate",
 	"/v1/projects/{projectId}/comments",
+	"/v1/projects/{projectId}/comments/{eventId}",
 	"/v1/projects/{projectId}/timeline",
 	"/v1/projects/{projectId}/activities",
 	"/v1/projects/{projectId}/status",

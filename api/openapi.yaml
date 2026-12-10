@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.47.0
+  version: 2.48.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -1398,6 +1398,35 @@ paths:
       responses:
         '201':
           description: Project (the comment is the newest timeline entry)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Project' }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/projects/{projectId}/comments/{eventId}:
+    patch:
+      tags: [Projects]
+      operationId: updateProjectComment
+      summary: Edit a comment on the project timeline (2.48.0)
+      description: >
+        Only the comment's author (while they still have access to the project's office) and super admin.
+        The text is rewritten in place; the previous text goes to `oldValue.edits` and `newValue` gets
+        `editedAt` / `editedBy`. Unchanged text writes nothing. A cancelled project answers
+        `409 project_cancelled`; someone else's comment `403 comment_edit_forbidden`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProjectId' }
+        - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddProjectCommentRequest' }
+      responses:
+        '200':
+          description: Project
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Project' }
@@ -3337,7 +3366,8 @@ components:
             finished), file_added / file_deleted (fileId, fileName); contract_* are history only, no longer
             written. Since 2.44.0: meeting_scheduled / meeting_rescheduled / meeting_updated /
             meeting_status_changed (old / new value: appointmentId, kind, startsAt, endsAt,
-            responsibleManagerId, status) and task_added (taskId, title, dueDate, assigneeId).
+            responsibleManagerId, status) and task_added (taskId, title, dueDate, assigneeId). Since 2.48.0 an
+            edited comment has newValue.editedAt / editedBy and its earlier texts in oldValue.edits.
         actor:
           oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/ProjectPerson' }]
         oldValue: { type: [object, 'null'], additionalProperties: true }
