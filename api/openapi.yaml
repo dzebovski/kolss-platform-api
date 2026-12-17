@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.48.0
+  version: 2.49.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -24,6 +24,8 @@ tags:
   - name: Settings
   - name: HR
     description: HR portal — office calendar, planned hours, absences, team, reports (2.45.0)
+  - name: Finance
+    description: Finance portal — balances, entries, receipts, projects, reports, bank import, admin (2.49.0); docs/FINANCE-CONTRACT.md
   - name: Integrations
   - name: PublicLeads
 paths:
@@ -732,6 +734,7 @@ paths:
       tags: [Users]
       operationId: listUsers
       security: [{ bearerAuth: [] }]
+      description: Each item has `financeRole` (owner | manager | basic | null; 2.49.0).
       responses: { '200': { description: Super-admin user list }, '403': { $ref: '#/components/responses/CRMError' } }
     post:
       tags: [Users]
@@ -753,6 +756,7 @@ paths:
       tags: [Users]
       operationId: getUser
       security: [{ bearerAuth: [] }]
+      description: Includes `financeRole` (owner | manager | basic | null; 2.49.0).
       responses: { '200': { description: User }, '404': { $ref: '#/components/responses/CRMError' } }
     patch:
       tags: [Users]
@@ -2619,6 +2623,566 @@ paths:
         '400': { $ref: '#/components/responses/CRMError' }
         '403': { $ref: '#/components/responses/CRMError' }
         '404': { $ref: '#/components/responses/CRMError' }
+  /v1/users/{userId}/finance-access:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Finance]
+      operationId: putUserFinanceAccess
+      summary: Grant or change Finance portal access (super admin only, F-D12)
+      description: Writes `fin_access_log`. Super admins always have role `owner` and cannot be changed here (`fin_validation`).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinAccessRequest' }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinAccessResponse' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+    delete:
+      tags: [Finance]
+      operationId: deleteUserFinanceAccess
+      summary: Revoke Finance portal access (super admin only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Revoked (`financeRole` is null), content: { application/json: { schema: { $ref: '#/components/schemas/FinAccessResponse' } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/overview:
+    get:
+      tags: [Finance]
+      operationId: getFinanceOverview
+      summary: Balances, last update, this month, owners, needs attention, recent entries
+      description: >
+        Every `/v1/finance/*` endpoint answers 403 `fin_forbidden` to accounts without a finance role.
+        `from`/`to` set the owners `period` (default: current month).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Overview, content: { application/json: { schema: { $ref: '#/components/schemas/FinOverview' } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/lookups:
+    get:
+      tags: [Finance]
+      operationId: getFinanceLookups
+      summary: Accounts, categories, people, active projects (+ lines), repeat templates, EUR rate, role, closed months
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Lookups, content: { application/json: { schema: { $ref: '#/components/schemas/FinLookups' } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/entries:
+    get:
+      tags: [Finance]
+      operationId: listFinanceEntries
+      summary: Entries with filters, totals and cursor paging (newest first)
+      description: >
+        Multi-value filters accept repeated (`type=a&type=b`), bracketed (`type[]=a`) or comma-separated values.
+        `status` may include `deleted` (soft-deleted rows; otherwise they are excluded). `accountId` matches from or to.
+        `totals` cover the whole filtered set: in = income + contribution + positive adjustments; out = expense + negative adjustments; transfers excluded.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date } }
+        - { name: type, in: query, required: false, schema: { type: array, items: { $ref: '#/components/schemas/FinEntryType' } }, explode: true }
+        - { name: accountId, in: query, required: false, schema: { type: array, items: { type: string, format: uuid } }, explode: true }
+        - { name: categoryId, in: query, required: false, schema: { type: array, items: { type: string, format: uuid } }, explode: true }
+        - { name: personId, in: query, required: false, schema: { type: array, items: { type: string, format: uuid } }, explode: true }
+        - { name: projectId, in: query, required: false, schema: { type: array, items: { type: string, format: uuid } }, explode: true }
+        - { name: status, in: query, required: false, schema: { type: array, items: { type: string, enum: [to_verify, verified, needs_category, deleted] } }, explode: true }
+        - { name: source, in: query, required: false, schema: { type: array, items: { type: string, enum: [manual, ledger, bank] } }, explode: true }
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: cursor, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        '200': { description: Page, content: { application/json: { schema: { $ref: '#/components/schemas/FinEntryPage' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+    post:
+      tags: [Finance]
+      operationId: createFinanceEntry
+      summary: Add an entry (status to_verify, source manual)
+      description: >
+        Rules per type in docs/FINANCE-CONTRACT.md. `type=adjustment` is manager+ only. Errors: `fin_validation` (fieldErrors),
+        `fin_month_closed` (409, owner exempt), `fin_forbidden`. `fileIds` links receipts uploaded before the entry existed.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinEntryRequest' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FinEntryMutation' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/entries/bulk:
+    post:
+      tags: [Finance]
+      operationId: bulkFinanceEntries
+      summary: Verify / set category / set project on many entries (manager+)
+      description: >
+        `set_category` applies to entries whose type matches the category kind and turns `needs_category` into `to_verify`;
+        `set_project` with `value: null` clears the project. Others are counted as `skipped`. Any closed-month entry → 409 (owner exempt).
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinBulkRequest' }
+      responses:
+        '200': { description: Done, content: { application/json: { schema: { $ref: '#/components/schemas/FinBulkResult' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/entries/{entryId}:
+    parameters:
+      - { name: entryId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Finance]
+      operationId: getFinanceEntry
+      summary: Entry with history, files and the caller's permissions
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Entry, content: { application/json: { schema: { $ref: '#/components/schemas/FinEntryDetail' } } } }
+        '404': { $ref: '#/components/responses/CRMError' }
+    patch:
+      tags: [Finance]
+      operationId: updateFinanceEntry
+      summary: Change an entry (partial; `version` required)
+      description: >
+        Fields present replace the stored ones (null clears). Sending `currency` without `rate` resets the rate to the default.
+        Basic: own entries while `to_verify` and the month is open. Manager: any entry while the month is open, may set `status`
+        (to_verify | verified). Owner: always. Errors: `fin_version_conflict` (409), `fin_month_closed` (409), `fin_forbidden`, `fin_validation`.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinEntryPatch' }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinEntryMutation' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+    delete:
+      tags: [Finance]
+      operationId: deleteFinanceEntry
+      summary: Soft delete (same rights as edit; optional If-Match version)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Deleted (entry.deletedAt set), content: { application/json: { schema: { $ref: '#/components/schemas/FinEntryMutation' } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/files:
+    post:
+      tags: [Finance]
+      operationId: createFinanceFileUpload
+      summary: Step 1 of an upload — returns a presigned PUT (bucket finance-files, 1 MB)
+      description: >
+        Allowed: image/jpeg, image/png, image/webp, application/pdf, text/csv (`.csv` is always text/csv). PUT the bytes to `uploadUrl`
+        with `headers`, then confirm. Errors: `fin_file_too_large`, `fin_file_type`, `fin_validation`. `purpose=import` is manager+.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinFileRequest' }
+      responses:
+        '200': { description: Upload slot, content: { application/json: { schema: { $ref: '#/components/schemas/FinFileUpload' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '503': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/files/{fileId}/confirm:
+    parameters:
+      - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Finance]
+      operationId: confirmFinanceFile
+      summary: Step 2 — checks the uploaded object and marks the file ready
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: Ready, content: { application/json: { schema: { $ref: '#/components/schemas/FinFile' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/files/{fileId}/download-url:
+    parameters:
+      - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Finance]
+      operationId: getFinanceFileDownloadUrl
+      summary: 5-minute download link (finance roles only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Link, content: { application/json: { schema: { $ref: '#/components/schemas/FinDownloadUrl' } } } }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '503': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/files/{fileId}:
+    parameters:
+      - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      tags: [Finance]
+      operationId: deleteFinanceFile
+      summary: Remove a file (uploader or manager+; soft delete)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Removed, content: { application/json: { schema: { type: object, properties: { id: { type: string, format: uuid }, deleted: { type: boolean } } } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects:
+    get:
+      tags: [Finance]
+      operationId: listFinanceProjects
+      summary: Projects with totals
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: array, items: { type: string, enum: [active, done, archived] } }, explode: true }
+      responses:
+        '200': { description: Projects, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinProject' } } } } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+    post:
+      tags: [Finance]
+      operationId: createFinanceProject
+      summary: Create a project with optional budget lines (manager+)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinProjectRequest' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects/{projectId}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Finance]
+      operationId: getFinanceProject
+      summary: Project, lines (planned vs actual) and its entries
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Project, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '404': { $ref: '#/components/responses/CRMError' }
+    patch:
+      tags: [Finance]
+      operationId: updateFinanceProject
+      summary: Change a project (manager+; empty strings clear crmCode / startedOn / note)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinProjectRequest' }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects/{projectId}/lines:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Finance]
+      operationId: createFinanceProjectLine
+      summary: Add a budget line (manager+)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinProjectLineRequest' }
+      responses:
+        '201': { description: Project after the change, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects/{projectId}/lines/{lineId}:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: lineId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Finance]
+      operationId: updateFinanceProjectLine
+      summary: Change a budget line (manager+)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinProjectLineRequest' }
+      responses:
+        '200': { description: Project after the change, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+    delete:
+      tags: [Finance]
+      operationId: deleteFinanceProjectLine
+      summary: Delete a budget line (entries keep the project, lose the line)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Project after the change, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/reports/{kind}:
+    parameters:
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [owners, spending, salaries, projects, cashflow] } }
+    get:
+      tags: [Finance]
+      operationId: getFinanceReport
+      summary: Report as JSON or CSV
+      description: >
+        Default range: 1 January of the current year → today; `projects` without from/to = all time.
+        `format=csv` returns `text/csv` (UTF-8 BOM, comma, dot decimals). XLSX is not available yet. Shapes: docs/FINANCE-CONTRACT.md.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date } }
+        - { name: format, in: query, required: false, schema: { type: string, enum: [json, csv] } }
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json: { schema: { $ref: '#/components/schemas/FinReport' } }
+            text/csv: { schema: { type: string } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/imports:
+    get:
+      tags: [Finance]
+      operationId: listFinanceImports
+      summary: Bank statement imports, newest first (100)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Imports, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinImport' } } } } } } }
+    post:
+      tags: [Finance]
+      operationId: commitFinanceImport
+      summary: Import a statement (manager+)
+      description: >
+        Re-parses the file; duplicates (fingerprint) are skipped, matched lines link to the existing entry, new lines become
+        entries with `source=bank`, `status=needs_category`, `sourceRef` "Erste YYYY-MM-DD line N". `lineIds` limits the import
+        (default: every line). Errors: `fin_import_format`, `fin_month_closed`, `fin_import_conflict` (409).
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinImportRequest' }
+      responses:
+        '201': { description: Imported, content: { application/json: { schema: { $ref: '#/components/schemas/FinImportResult' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/imports/preview:
+    post:
+      tags: [Finance]
+      operationId: previewFinanceImport
+      summary: Parse an uploaded Erste CSV (purpose=import) and flag duplicates / matches (manager+)
+      description: PDF statements answer 400 `fin_import_format` ("Upload the CSV export").
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinImportRequest' }
+      responses:
+        '200': { description: Preview, content: { application/json: { schema: { $ref: '#/components/schemas/FinImportPreview' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/imports/{importId}/undo:
+    parameters:
+      - { name: importId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Finance]
+      operationId: undoFinanceImport
+      summary: Undo the last import (manager+)
+      description: Soft-deletes the entries it created, unlinks matched entries, frees the fingerprints. Older imports → 409 `fin_import_not_latest`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: Undone, content: { application/json: { schema: { type: object, required: [import, deletedEntries], properties: { import: { $ref: '#/components/schemas/FinImport' }, deletedEntries: { type: integer } } } } } }
+        '404': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/categories:
+    get:
+      tags: [Finance]
+      operationId: listFinanceCategories
+      summary: All categories incl. inactive, with entriesCount
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Categories, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinCategory' } } } } } } }
+    post:
+      tags: [Finance]
+      operationId: createFinanceCategory
+      summary: Add a category (manager+; code from nameEn when omitted; uk/pl default to en)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinCategoryRequest' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FinCategory' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/categories/{categoryId}:
+    parameters:
+      - { name: categoryId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Finance]
+      operationId: updateFinanceCategory
+      summary: Rename / reorder / (de)activate a category (manager+; code and kind are fixed)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinCategoryRequest' }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinCategory' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/people:
+    get:
+      tags: [Finance]
+      operationId: listFinancePeople
+      summary: All finance people incl. inactive, with entriesCount
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: People, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinPerson' } } } } } } }
+    post:
+      tags: [Finance]
+      operationId: createFinancePerson
+      summary: Add a person (manager+)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinPersonRequest' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FinPerson' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/people/{personId}:
+    parameters:
+      - { name: personId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Finance]
+      operationId: updateFinancePerson
+      summary: Change a person (manager+; null clears; setting taxAmount clears taxPercent and vice versa)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinPersonRequest' }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinPerson' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/month-closes:
+    get:
+      tags: [Finance]
+      operationId: listFinanceMonthCloses
+      summary: Months (current first, at least 12, back to the first entry up to 3 years) with readiness
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Months, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinMonthState' } } } } } } }
+  /v1/finance/month-closes/{month}/close:
+    parameters:
+      - { name: month, in: path, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }
+    post:
+      tags: [Finance]
+      operationId: closeFinanceMonth
+      summary: Close a month (manager+)
+      description: >
+        Requires 0 to verify, 0 needs category and no bank mismatch, else 409 `fin_validation` with fieldErrors
+        (toVerify / needsCategory / mismatch). Only the owner may pass `force: true`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: { force: { type: boolean } } }
+      responses:
+        '200': { description: Closed, content: { application/json: { schema: { $ref: '#/components/schemas/FinMonthState' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/month-closes/{month}/reopen:
+    parameters:
+      - { name: month, in: path, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }
+    post:
+      tags: [Finance]
+      operationId: reopenFinanceMonth
+      summary: Reopen a closed month (manager+; who/when kept)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: Reopened, content: { application/json: { schema: { $ref: '#/components/schemas/FinMonthState' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/cash-count:
+    post:
+      tags: [Finance]
+      operationId: countFinanceCash
+      summary: Count cash (manager+)
+      description: >
+        Difference 0 → only a count marker (Overview "counted" date). Difference ≠ 0 → `reason` required, creates an
+        `adjustment` entry on the cash account dated today.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinCashCountRequest' }
+      responses:
+        '201': { description: Counted, content: { application/json: { schema: { $ref: '#/components/schemas/FinCashCountResult' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '409': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/settings:
+    get:
+      tags: [Finance]
+      operationId: getFinanceSettings
+      summary: Office finance settings (default EUR rate)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Settings, content: { application/json: { schema: { $ref: '#/components/schemas/FinSettings' } } } }
+    put:
+      tags: [Finance]
+      operationId: putFinanceSettings
+      summary: Change the default EUR rate (manager+)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [eurRate], properties: { eurRate: { type: number, exclusiveMinimum: 0, maximum: 100 } } }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/FinSettings' } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
 components:
   securitySchemes:
     bearerAuth:
@@ -2690,6 +3254,570 @@ components:
       schema:
         $ref: '#/components/schemas/SiteCode'
   schemas:
+    FinEntryType:
+      type: string
+      enum: [expense, contribution, income, transfer, adjustment]
+    FinRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: [string, 'null'] }
+        code: { type: [string, 'null'] }
+        kind: { type: string }
+    FinAccessRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role: { type: string, enum: [basic, manager] }
+    FinAccessResponse:
+      type: object
+      required: [userId, financeRole]
+      properties:
+        userId: { type: string, format: uuid }
+        financeRole: { type: [string, 'null'], enum: [basic, manager, null] }
+    FinBalance:
+      type: object
+      required: [accountId, kind, name, balancePln]
+      properties:
+        accountId: { type: string, format: uuid }
+        code: { type: [string, 'null'], description: 'bank | cash | credit | owner_nick | owner_banaszek | legacy' }
+        kind: { type: string, enum: [bank, cash, credit, owner, legacy] }
+        name: { type: string }
+        balancePln: { type: number, description: Signed; Credit is negative by what was spent on credit }
+    FinOverviewBalance:
+      allOf:
+        - { $ref: '#/components/schemas/FinBalance' }
+        - type: object
+          properties:
+            subtitle: { type: string, description: English fallback text; the CRM should build its own from the fields below }
+            lastEntryAt: { type: [string, 'null'], format: date-time }
+            countedAt: { type: [string, 'null'], format: date-time }
+            importedAt: { type: [string, 'null'], format: date-time }
+            statementBalance: { type: [number, 'null'] }
+            statementDate: { type: [string, 'null'], format: date }
+            mismatchPln: { type: [number, 'null'], description: computed balance at statementDate − statementBalance; absent when equal }
+    FinOwnerTotals:
+      type: object
+      required: [nick, banaszek, nickEur, banaszekEur, byPerson]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        nick: { type: number }
+        banaszek: { type: number }
+        nickEur: { type: number }
+        banaszekEur: { type: number }
+        byPerson:
+          type: array
+          items:
+            type: object
+            required: [owner, pln, eur]
+            properties:
+              personId: { type: [string, 'null'], format: uuid }
+              name: { type: [string, 'null'] }
+              owner: { type: string, enum: [nick, banaszek] }
+              pln: { type: number }
+              eur: { type: number }
+        months:
+          type: array
+          items:
+            type: object
+            properties:
+              month: { type: string, example: '2026-12' }
+              nick: { type: number }
+              banaszek: { type: number }
+              nickEur: { type: number }
+              banaszekEur: { type: number }
+    FinOverview:
+      type: object
+      required: [balances, totalAvailablePln, lastUpdated, month, owners, attention, recent, today]
+      properties:
+        balances: { type: array, items: { $ref: '#/components/schemas/FinOverviewBalance' }, description: 'Bank, Cash, Credit; legacy "Unspecified (Ledger)" only when ≠ 0' }
+        totalAvailablePln: { type: number, description: bank + cash + credit (credit is negative) }
+        lastUpdated:
+          type: object
+          properties:
+            at: { type: [string, 'null'], format: date-time }
+            byName: { type: [string, 'null'] }
+        month:
+          type: object
+          properties:
+            month: { type: string }
+            inPln: { type: number, description: income + contributions }
+            outPln: { type: number, description: expenses incl. owner-pocket }
+            netPln: { type: number }
+            topCategories:
+              type: array
+              items:
+                type: object
+                properties:
+                  categoryId: { type: [string, 'null'], format: uuid }
+                  code: { type: [string, 'null'] }
+                  name: { type: [string, 'null'] }
+                  nameUk: { type: [string, 'null'] }
+                  namePl: { type: [string, 'null'] }
+                  outPln: { type: number }
+        owners:
+          type: object
+          properties:
+            period: { $ref: '#/components/schemas/FinOwnerTotals' }
+            allTime: { $ref: '#/components/schemas/FinOwnerTotals' }
+            leader: { type: [string, 'null'], enum: [nick, banaszek, null] }
+        attention:
+          type: object
+          properties:
+            needsCategory: { type: integer }
+            toVerify: { type: integer }
+            mismatch: { type: boolean }
+        recent: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } }
+        today: { type: string, format: date }
+    FinAccount:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: [string, 'null'] }
+        kind: { type: string, enum: [bank, cash, credit, owner, legacy] }
+        name: { type: string }
+        currency: { type: string }
+        isActive: { type: boolean }
+        sort: { type: integer }
+    FinCategory:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        kind: { type: string, enum: [expense, income] }
+        icon: { type: [string, 'null'] }
+        nameUk: { type: string }
+        namePl: { type: string }
+        nameEn: { type: string }
+        sort: { type: integer }
+        isActive: { type: boolean }
+        entriesCount: { type: integer, description: Only in GET /v1/finance/categories }
+    FinCategoryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code: { type: string, pattern: '^[a-z0-9_]{1,40}$', description: Create only }
+        nameUk: { type: string, maxLength: 80 }
+        namePl: { type: string, maxLength: 80 }
+        nameEn: { type: string, maxLength: 80, description: Required on create }
+        icon: { type: [string, 'null'], maxLength: 40 }
+        kind: { type: string, enum: [expense, income], description: Create only (default expense) }
+        sort: { type: integer }
+        isActive: { type: boolean }
+    FinPerson:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [employee, contractor, owner_person, client, company] }
+        name: { type: string }
+        jobTitle: { type: [string, 'null'] }
+        ownerAccountId: { type: [string, 'null'], format: uuid, description: Set for owner people (Paulina, Norbert → Owner Banaszek) }
+        monthlyRate: { type: [number, 'null'] }
+        taxAmount: { type: [number, 'null'] }
+        taxPercent: { type: [number, 'null'] }
+        paysAs: { type: [string, 'null'], enum: [salary, contractor, null] }
+        isActive: { type: boolean }
+        entriesCount: { type: integer, description: Only in GET /v1/finance/people }
+    FinPersonRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 120, description: Required on create }
+        kind: { type: string, enum: [employee, contractor, owner_person, client, company], description: Required on create }
+        jobTitle: { type: [string, 'null'], maxLength: 120 }
+        ownerAccountId: { type: [string, 'null'], format: uuid, description: Required for owner_person (an owner account) }
+        monthlyRate: { type: [number, 'null'], minimum: 0 }
+        taxAmount: { type: [number, 'null'], minimum: 0 }
+        taxPercent: { type: [number, 'null'], minimum: 0, maximum: 100 }
+        paysAs: { type: [string, 'null'], enum: [salary, contractor, null] }
+        isActive: { type: boolean }
+    FinLookups:
+      type: object
+      required: [accounts, categories, people, projects, templates, eurRate, role, closedMonths, today, officeId]
+      properties:
+        accounts: { type: array, items: { $ref: '#/components/schemas/FinAccount' }, description: Active accounts only (never the legacy one) }
+        categories: { type: array, items: { $ref: '#/components/schemas/FinCategory' } }
+        people: { type: array, items: { $ref: '#/components/schemas/FinPerson' } }
+        projects:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              crmCode: { type: [string, 'null'] }
+              status: { type: string }
+              lines: { type: array, items: { type: object, properties: { id: { type: string, format: uuid }, name: { type: string }, categoryId: { type: [string, 'null'], format: uuid } } } }
+        templates:
+          type: array
+          description: The caller's last 5 distinct manual entries (repeat list)
+          items:
+            type: object
+            properties:
+              type: { $ref: '#/components/schemas/FinEntryType' }
+              fromAccountId: { type: [string, 'null'], format: uuid }
+              toAccountId: { type: [string, 'null'], format: uuid }
+              categoryId: { type: [string, 'null'], format: uuid }
+              personId: { type: [string, 'null'], format: uuid }
+              projectId: { type: [string, 'null'], format: uuid }
+              amount: { type: number }
+              currency: { type: string }
+              lastUsedOn: { type: string, format: date }
+        eurRate: { type: number }
+        role: { type: string, enum: [owner, manager, basic] }
+        closedMonths: { type: array, items: { type: string, example: '2026-11' } }
+        today: { type: string, format: date }
+        officeId: { type: string, format: uuid }
+    FinEntryListItem:
+      type: object
+      required: [id, type, occurredOn, amount, currency, rate, amountPln, direction, signedPln, status, source, version]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/FinEntryType' }
+        occurredOn: { type: string, format: date }
+        amount: { type: number }
+        currency: { type: string, enum: [PLN, EUR] }
+        rate: { type: number }
+        amountPln: { type: number }
+        direction: { type: string, enum: [in, out, move] }
+        signedPln: { type: number, description: '−amountPln for out, +amountPln for in and move' }
+        adjSign: { type: [integer, 'null'], enum: [-1, 1, null] }
+        from: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }], description: null for income (client) }
+        to: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        category: { oneOf: [{ $ref: '#/components/schemas/FinCategory' }, { type: 'null' }] }
+        person: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        project: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        projectLine: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        forPeriod: { type: [string, 'null'], example: '2026-11' }
+        comment: { type: [string, 'null'] }
+        status: { type: string, enum: [to_verify, verified, needs_category] }
+        source: { type: string, enum: [manual, ledger, bank] }
+        sourceRef: { type: [string, 'null'] }
+        counterparty: { type: [string, 'null'], description: From the bank line }
+        filesCount: { type: integer }
+        createdBy: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        monthClosed: { type: boolean }
+    FinEntryPage:
+      type: object
+      required: [items, totals, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } }
+        totals:
+          type: object
+          properties:
+            inPln: { type: number }
+            outPln: { type: number }
+            netPln: { type: number }
+            count: { type: integer }
+        nextCursor: { type: [string, 'null'] }
+    FinEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [type, occurredOn, amount]
+      properties:
+        type: { $ref: '#/components/schemas/FinEntryType' }
+        occurredOn: { type: string, format: date }
+        amount: { type: number, exclusiveMinimum: 0, description: Positive, at most 2 decimals }
+        currency: { type: string, enum: [PLN, EUR], default: PLN }
+        rate: { type: [number, 'null'], description: 'EUR only; default fin_settings.eur_rate (4.44); PLN = 1' }
+        fromAccountId: { type: [string, 'null'], format: uuid }
+        toAccountId: { type: [string, 'null'], format: uuid }
+        adjSign: { type: [integer, 'null'], enum: [-1, 1, null], description: Adjustments only }
+        categoryId: { type: [string, 'null'], format: uuid }
+        personId: { type: [string, 'null'], format: uuid, description: Recipient, or Paid by (required for Owner Banaszek) }
+        projectId: { type: [string, 'null'], format: uuid }
+        projectLineId: { type: [string, 'null'], format: uuid }
+        forPeriod: { type: [string, 'null'], description: 'YYYY-MM; required for Salary / Contractor' }
+        comment: { type: [string, 'null'], maxLength: 1000 }
+        fileIds: { type: array, items: { type: string, format: uuid }, description: Create only — receipts uploaded before saving }
+    FinEntryPatch:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [to_verify, verified], description: Manager+ only }
+        type: { $ref: '#/components/schemas/FinEntryType' }
+        occurredOn: { type: string, format: date }
+        amount: { type: number }
+        currency: { type: string, enum: [PLN, EUR] }
+        rate: { type: [number, 'null'] }
+        fromAccountId: { type: [string, 'null'], format: uuid }
+        toAccountId: { type: [string, 'null'], format: uuid }
+        adjSign: { type: [integer, 'null'] }
+        categoryId: { type: [string, 'null'], format: uuid }
+        personId: { type: [string, 'null'], format: uuid }
+        projectId: { type: [string, 'null'], format: uuid }
+        projectLineId: { type: [string, 'null'], format: uuid }
+        forPeriod: { type: [string, 'null'] }
+        comment: { type: [string, 'null'] }
+    FinEntryMutation:
+      type: object
+      required: [entry, balances]
+      properties:
+        entry: { $ref: '#/components/schemas/FinEntryListItem' }
+        balances: { type: array, items: { $ref: '#/components/schemas/FinBalance' }, description: Bank / Cash / Credit after the change (mobile toast) }
+    FinHistoryItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string, enum: [create, update, delete, verify, attach, detach] }
+        at: { type: string, format: date-time }
+        by: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        changes: { type: object, additionalProperties: { type: array, minItems: 2, maxItems: 2 }, description: 'column → [old, new] (snake_case DB columns)' }
+        before: { type: [object, 'null'] }
+        after: { type: [object, 'null'] }
+    FinEntryDetail:
+      type: object
+      required: [entry, history, files, permissions]
+      properties:
+        entry: { $ref: '#/components/schemas/FinEntryListItem' }
+        history: { type: array, items: { $ref: '#/components/schemas/FinHistoryItem' } }
+        files: { type: array, items: { $ref: '#/components/schemas/FinFile' } }
+        permissions:
+          type: object
+          properties:
+            canEdit: { type: boolean }
+            canDelete: { type: boolean }
+            canVerify: { type: boolean }
+            canAttach: { type: boolean }
+    FinBulkRequest:
+      type: object
+      additionalProperties: false
+      required: [ids, action]
+      properties:
+        ids: { type: array, minItems: 1, maxItems: 500, items: { type: string, format: uuid } }
+        action: { type: string, enum: [verify, set_category, set_project] }
+        value: { type: [string, 'null'], format: uuid, description: Category id or project id (null clears the project) }
+    FinBulkResult:
+      type: object
+      properties:
+        updated: { type: integer }
+        skipped: { type: integer }
+    FinFileRequest:
+      type: object
+      additionalProperties: false
+      required: [fileName, mimeType, sizeBytes]
+      properties:
+        fileName: { type: string, maxLength: 255 }
+        mimeType: { type: string }
+        sizeBytes: { type: integer, minimum: 1, maximum: 1048576 }
+        entryId: { type: [string, 'null'], format: uuid }
+        purpose: { type: string, enum: [receipt, import], default: receipt }
+    FinFileUpload:
+      type: object
+      required: [id, uploadUrl, method, headers, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        uploadUrl: { type: string }
+        method: { type: string }
+        headers: { type: object, additionalProperties: { type: string } }
+        expiresAt: { type: string, format: date-time }
+        mimeType: { type: string }
+    FinFile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        entryId: { type: [string, 'null'], format: uuid }
+        importId: { type: [string, 'null'], format: uuid }
+        purpose: { type: string, enum: [receipt, import] }
+        fileName: { type: string }
+        mimeType: { type: string }
+        sizeBytes: { type: integer }
+        status: { type: string, enum: [awaiting_upload, ready, blocked] }
+        uploadedBy: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        createdAt: { type: string, format: date-time }
+    FinDownloadUrl:
+      type: object
+      properties:
+        url: { type: string }
+        expiresAt: { type: string, format: date-time }
+    FinProject:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        crmCode: { type: [string, 'null'] }
+        crmProjectId: { type: [string, 'null'], format: uuid }
+        status: { type: string, enum: [active, done, archived] }
+        contractValue: { type: number }
+        currency: { type: string, enum: [PLN, EUR] }
+        contractValuePln: { type: number }
+        startedOn: { type: [string, 'null'], format: date }
+        note: { type: [string, 'null'] }
+        plannedPln: { type: number }
+        linesCount: { type: integer }
+        receivedPln: { type: number }
+        spentPln: { type: number }
+        expectedMarginPln: { type: number, description: contract − Σ planned }
+        marginPct: { type: [number, 'null'] }
+        currentMarginPln: { type: number, description: received − spent }
+        overBudget: { type: boolean }
+        lastEntryOn: { type: [string, 'null'], format: date }
+        entriesCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    FinProjectLine:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        categoryId: { type: [string, 'null'], format: uuid }
+        planned: { type: number }
+        sort: { type: integer }
+        actualPln: { type: number }
+        remainingPln: { type: number }
+        overBudget: { type: boolean }
+        entriesCount: { type: integer }
+    FinProjectDetail:
+      type: object
+      required: [project, lines, unassignedSpentPln, entries]
+      properties:
+        project: { $ref: '#/components/schemas/FinProject' }
+        lines: { type: array, items: { $ref: '#/components/schemas/FinProjectLine' } }
+        unassignedSpentPln: { type: number }
+        entries: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } }
+    FinProjectLineRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 120 }
+        planned: { type: number, minimum: 0 }
+        categoryId: { type: [string, 'null'], format: uuid }
+        sort: { type: integer }
+    FinProjectRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 160, description: Required on create }
+        crmCode: { type: [string, 'null'], maxLength: 20 }
+        crmProjectId: { type: [string, 'null'], format: uuid }
+        contractValue: { type: number, minimum: 0, description: Required on create }
+        currency: { type: string, enum: [PLN, EUR] }
+        status: { type: string, enum: [active, done, archived] }
+        startedOn: { type: [string, 'null'], format: date }
+        note: { type: [string, 'null'], maxLength: 2000 }
+        lines: { type: array, items: { $ref: '#/components/schemas/FinProjectLineRequest' }, description: Create only }
+    FinReport:
+      type: object
+      additionalProperties: true
+      description: Shape depends on `kind` — see docs/FINANCE-CONTRACT.md "Reports".
+    FinImportRequest:
+      type: object
+      additionalProperties: false
+      required: [fileId, accountId]
+      properties:
+        fileId: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        lineIds: { type: array, items: { type: string }, description: Commit only; default every line }
+    FinImportLine:
+      type: object
+      properties:
+        lineId: { type: string }
+        lineNo: { type: integer }
+        bookedOn: { type: string, format: date }
+        amount: { type: number, description: Signed }
+        currency: { type: string }
+        counterparty: { type: string }
+        description: { type: string }
+        balanceAfter: { type: [number, 'null'] }
+        duplicate: { type: boolean }
+        matchEntryId: { type: [string, 'null'], format: uuid }
+        monthClosed: { type: boolean }
+    FinImportStatement:
+      type: object
+      properties:
+        balance: { type: [number, 'null'] }
+        date: { type: [string, 'null'], format: date }
+        periodFrom: { type: [string, 'null'], format: date }
+        periodTo: { type: [string, 'null'], format: date }
+    FinImportPreview:
+      type: object
+      properties:
+        fileId: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        format: { type: string, enum: [erste_csv] }
+        statement: { $ref: '#/components/schemas/FinImportStatement' }
+        lines: { type: array, items: { $ref: '#/components/schemas/FinImportLine' } }
+        totals:
+          type: object
+          properties:
+            lines: { type: integer }
+            duplicates: { type: integer }
+            matches: { type: integer }
+            new: { type: integer }
+    FinImport:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        accountName: { type: string }
+        fileId: { type: [string, 'null'], format: uuid }
+        fileName: { type: [string, 'null'] }
+        format: { type: string }
+        periodFrom: { type: [string, 'null'], format: date }
+        periodTo: { type: [string, 'null'], format: date }
+        statementBalance: { type: [number, 'null'] }
+        statementDate: { type: [string, 'null'], format: date }
+        linesTotal: { type: integer }
+        linesImported: { type: integer }
+        linesMatched: { type: integer }
+        linesDuplicate: { type: integer }
+        importedAt: { type: string, format: date-time }
+        importedBy: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        undoneAt: { type: [string, 'null'], format: date-time }
+        isLatest: { type: boolean, description: true = may be undone }
+    FinImportResult:
+      type: object
+      properties:
+        import: { $ref: '#/components/schemas/FinImport' }
+        imported: { type: integer }
+        matched: { type: integer }
+        duplicates: { type: integer }
+    FinMonthState:
+      type: object
+      properties:
+        month: { type: string, example: '2026-11' }
+        isClosed: { type: boolean }
+        closedAt: { type: [string, 'null'], format: date-time }
+        closedBy: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        reopenedAt: { type: [string, 'null'], format: date-time }
+        reopenedBy: { oneOf: [{ $ref: '#/components/schemas/FinRef' }, { type: 'null' }] }
+        entries: { type: integer }
+        toVerify: { type: integer }
+        needsCategory: { type: integer }
+        mismatchPln: { type: [number, 'null'] }
+        canClose: { type: boolean }
+    FinCashCountRequest:
+      type: object
+      additionalProperties: false
+      required: [countedPln]
+      properties:
+        countedPln: { type: number, minimum: 0 }
+        reason: { type: [string, 'null'], maxLength: 1000, description: Required when the count differs }
+        accountId: { type: [string, 'null'], format: uuid, description: Default the cash account }
+    FinCashCountResult:
+      type: object
+      properties:
+        accountId: { type: string, format: uuid }
+        computedPln: { type: number }
+        countedPln: { type: number }
+        differencePln: { type: number }
+        entry: { oneOf: [{ $ref: '#/components/schemas/FinEntryListItem' }, { type: 'null' }] }
+        balances: { type: array, items: { $ref: '#/components/schemas/FinBalance' } }
+    FinSettings:
+      type: object
+      properties:
+        officeId: { type: string, format: uuid }
+        eurRate: { type: number }
+        updatedAt: { type: string, format: date-time }
     CreateTaskRequest:
       type: object
       additionalProperties: false
@@ -3757,6 +4885,9 @@ components:
             canRestoreLeads: { type: boolean }
             canManageTasks: { type: boolean }
             canAskLeadQuestions: { type: boolean }
+            canViewFinance: { type: boolean, description: 'Finance workspace visible (owner = super admin, or a fin_members row) — 2.49.0' }
+            canManageFinance: { type: boolean, description: Finance manager or owner (edit any entry, verify, import, close months, admin) }
+            financeRole: { type: [string, 'null'], enum: [owner, manager, basic, null] }
             canChangeLeadManager:
               type: boolean
               description: >
