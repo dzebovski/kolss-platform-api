@@ -164,3 +164,16 @@ func TestFinNormalizeFile(t *testing.T) {
 		t.Fatalf("exactly 1 MB must pass: %s", code)
 	}
 }
+
+func TestFinSalaryStatus(t *testing.T) {
+	rate := 4800.0
+	for _, c := range []struct {
+		rate *float64
+		paid float64
+		want string
+	}{{nil, 100, "rate_not_set"}, {&rate, 0, "not_paid"}, {&rate, 2000, "partly_paid"}, {&rate, 4800, "paid"}} {
+		if got, _ := finSalaryStatus(c.rate, c.paid); got != c.want {
+			t.Errorf("rate %v paid %v: %s", c.rate, c.paid, got)
+		}
+	}
+}

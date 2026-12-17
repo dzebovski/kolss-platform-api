@@ -371,3 +371,46 @@ func TestFinanceProjectsDB(t *testing.T) {
 		t.Fatalf("totals: %v / %v", p, line)
 	}
 }
+
+func TestFinanceReportsDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	mustExec(t, env.pool, `insert into public.fin_people (id, office_id, kind, name, monthly_rate) values ($1, $2, 'employee', 'Test Marta', 4800)`, uuid.New(), env.office)
+	t.Cleanup(func() {
+		mustExec(t, env.pool, `delete from public.fin_entries where person_id in (select id from public.fin_people where name = 'Test Marta')`)
+		mustExec(t, env.pool, `delete from public.fin_people where name = 'Test Marta' and office_id = $1`, env.office)
+	})
+	var marta uuid.UUID
+	_ = env.pool.QueryRow(context.Background(), `select id from public.fin_people where name = 'Test Marta'`).Scan(&marta)
+	day := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	period := time.Now().Format("2006-01")
+	if code, out := env.create(env.manager, map[string]any{"type": "expense", "occurredOn": day, "amount": 2000, "fromAccountId": env.acc["bank"],
+		"categoryId": env.cat["salary"], "personId": marta, "forPeriod": period}); code != 201 {
+		t.Fatalf("salary: %d %v", code, out)
+	}
+	for _, kind := range []string{"owners", "spending", "salaries", "projects", "cashflow"} {
+		code, out := env.call(env.basic, env.server.handleFinReport, http.MethodGet, "/v1/finance/reports/"+kind, map[string]string{"kind": kind}, nil)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", kind, code, out)
+		}
+		if kind == "salaries" {
+			found := false
+			for _, p := range out["periods"].([]any)[0].(map[string]any)["people"].([]any) {
+				pp := p.(map[string]any)
+				if pp["name"] == "Test Marta" && pp["status"] == "partly_paid" && pp["leftPln"].(float64) == 2800 {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("salary row missing: %v", out)
+			}
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/finance/reports/spending?format=csv", nil)
+	req.SetPathValue("kind", "spending")
+	req = req.WithContext(context.WithValue(req.Context(), contextKey{}, env.basic))
+	rec := httptest.NewRecorder()
+	env.server.handleFinReport(rec, req)
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") || !strings.Contains(rec.Body.String(), "Salary") {
+		t.Fatalf("csv: %d %s", rec.Code, rec.Body.String())
+	}
+}

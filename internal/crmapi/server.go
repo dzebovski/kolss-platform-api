@@ -226,6 +226,7 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Post("/v1/finance/projects/{projectId}/lines", s.handleFinCreateProjectLine)
 			r.Patch("/v1/finance/projects/{projectId}/lines/{lineId}", s.handleFinUpdateProjectLine)
 			r.Delete("/v1/finance/projects/{projectId}/lines/{lineId}", s.handleFinDeleteProjectLine)
+			r.Get("/v1/finance/reports/{kind}", s.handleFinReport)
 		})
 
 		for _, pattern := range crmCORSRoutePatterns {
@@ -360,6 +361,7 @@ var crmCORSRoutePatterns = []string{
 	"/v1/finance/projects/{projectId}",
 	"/v1/finance/projects/{projectId}/lines",
 	"/v1/finance/projects/{projectId}/lines/{lineId}",
+	"/v1/finance/reports/{kind}",
 }
 
 func (s *Server) BaseMiddleware(next http.Handler) http.Handler {
