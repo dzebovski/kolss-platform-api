@@ -414,3 +414,63 @@ func TestFinanceReportsDB(t *testing.T) {
 		t.Fatalf("csv: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFinanceImportDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	fileID := uuid.New()
+	key := "test/" + fileID.String() + "/statement.csv"
+	finFakeObjects[key] = []byte(ersteSample)
+	mustExec(t, env.pool, `insert into public.fin_files (id, office_id, purpose, file_name, storage_path, mime_type, size_bytes, status, uploaded_by)
+		values ($1, $2, 'import', 'statement.csv', $3, 'text/csv', 500, 'ready', $4)`, fileID, env.office, key, env.manager.ID)
+	// A manual entry the bank line "ORLEN −186,40 on 8 Dec" should match.
+	code, out := env.create(env.basic, map[string]any{"type": "expense", "occurredOn": "2026-12-08", "amount": 186.40,
+		"fromAccountId": env.acc["bank"], "categoryId": env.cat["fuel"]})
+	if code != 201 {
+		t.Fatalf("manual: %d %v", code, out)
+	}
+	manualID, _ := finEntryOf(t, out)
+	body := map[string]any{"fileId": fileID, "accountId": env.acc["bank"]}
+
+	if code, _ := env.call(env.basic, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body); code != 403 {
+		t.Fatalf("basic preview: %d", code)
+	}
+	code, out = env.call(env.manager, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body)
+	if code != 200 {
+		t.Fatalf("preview: %d %v", code, out)
+	}
+	totals := out["totals"].(map[string]any)
+	if totals["lines"].(float64) != 3 || totals["matches"].(float64) != 1 || totals["duplicates"].(float64) != 0 {
+		t.Fatalf("preview totals %v", totals)
+	}
+	if out["lines"].([]any)[0].(map[string]any)["matchEntryId"] != manualID {
+		t.Fatalf("match %v", out["lines"])
+	}
+	code, out = env.call(env.manager, env.server.handleFinImportCommit, http.MethodPost, "/v1/finance/imports", nil, body)
+	if code != 201 || out["imported"].(float64) != 2 || out["matched"].(float64) != 1 {
+		t.Fatalf("commit: %d %v", code, out)
+	}
+	importID := out["import"].(map[string]any)["id"].(string)
+	var needs int
+	_ = env.pool.QueryRow(context.Background(), `select count(*) from public.fin_entries e join public.fin_bank_lines l on l.id = e.bank_line_id
+		where l.import_id = $1 and e.status = 'needs_category' and e.source = 'bank'`, importID).Scan(&needs)
+	if needs != 2 {
+		t.Fatalf("needs_category entries %d", needs)
+	}
+	code, out = env.call(env.manager, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body)
+	if code != 200 || out["totals"].(map[string]any)["duplicates"].(float64) != 3 {
+		t.Fatalf("re-preview duplicates: %d %v", code, out["totals"])
+	}
+	code, out = env.call(env.manager, env.server.handleFinUndoImport, http.MethodPost, "/v1/finance/imports/"+importID+"/undo", map[string]string{"importId": importID}, nil)
+	if code != 200 || out["deletedEntries"].(float64) != 2 {
+		t.Fatalf("undo: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body)
+	if code != 200 || out["totals"].(map[string]any)["duplicates"].(float64) != 0 || out["totals"].(map[string]any)["matches"].(float64) != 1 {
+		t.Fatalf("after undo: %d %v", code, out["totals"])
+	}
+	// PDF statements are refused with fin_import_format.
+	mustExec(t, env.pool, `update public.fin_files set mime_type = 'application/pdf' where id = $1`, fileID)
+	if code, out := env.call(env.manager, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body); code != 400 || out["code"] != finErrImportFormat {
+		t.Fatalf("pdf: %d %v", code, out)
+	}
+}
