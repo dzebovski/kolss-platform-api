@@ -1,0 +1,337 @@
+package crmapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/dzebovski/kolss-platform-api/internal/storage"
+)
+
+// finTestEnv runs finance handlers against a disposable database with all migrations applied
+// (KOLSS_TEST_DATABASE_URL; never production). Rows created by the test users are removed after.
+type finTestEnv struct {
+	t       *testing.T
+	pool    *pgxpool.Pool
+	server  *Server
+	owner   Actor
+	manager Actor
+	basic   Actor
+	none    Actor
+	office  uuid.UUID
+	acc     map[string]uuid.UUID
+	cat     map[string]uuid.UUID
+	person  map[string]uuid.UUID
+}
+
+func newFinTestEnv(t *testing.T) *finTestEnv {
+	t.Helper()
+	dsn := os.Getenv("KOLSS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("KOLSS_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	env := &finTestEnv{t: t, pool: pool, server: New(Options{Pool: pool, Storage: finFakeStorage{}}),
+		acc: map[string]uuid.UUID{}, cat: map[string]uuid.UUID{}, person: map[string]uuid.UUID{}}
+	if err := pool.QueryRow(ctx, `select office_id from public.fin_settings limit 1`).Scan(&env.office); err != nil {
+		t.Fatal("finance office fixture:", err)
+	}
+	users := []uuid.UUID{}
+	newUser := func(name, role, finRole string) Actor {
+		id := uuid.New()
+		users = append(users, id)
+		mustExec(t, pool, `insert into auth.users (id, email) values ($1, $2)`, id, id.String()+"@test.local")
+		mustExec(t, pool, `insert into public.profiles (id, display_name) values ($1, $2) on conflict (id) do update set display_name = excluded.display_name`, id, name)
+		if finRole != "" {
+			mustExec(t, pool, `insert into public.fin_members (profile_id, role) values ($1, $2)`, id, finRole)
+		}
+		return Actor{ID: id, Role: role, IsActive: true, DisplayName: &name, OfficeIDs: map[uuid.UUID]struct{}{}}
+	}
+	env.owner = newUser("Fin Owner", "super_admin", "")
+	env.manager = newUser("Fin Manager", "office_member", "manager")
+	env.basic = newUser("Fin Basic", "office_member", "basic")
+	env.none = newUser("Fin None", "office_member", "")
+	t.Cleanup(func() {
+		mustExec(t, pool, `update public.fin_bank_lines set entry_id = null where import_id in (select id from public.fin_bank_imports where imported_by = any($1::uuid[]))`, users)
+		mustExec(t, pool, `update public.fin_entries set bank_line_id = null where created_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_bank_imports where imported_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_cash_counts where counted_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_files where uploaded_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_entries where created_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_projects where created_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_month_closes where closed_by = any($1::uuid[]) or reopened_by = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.fin_access_log where profile_id = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.api_idempotency_keys where actor_id = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from public.profiles where id = any($1::uuid[])`, users)
+		mustExec(t, pool, `delete from auth.users where id = any($1::uuid[])`, users)
+	})
+	rows, err := pool.Query(ctx, `select code, id from public.fin_accounts where office_id = $1 and code is not null`, env.office)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var code string
+		var id uuid.UUID
+		_ = rows.Scan(&code, &id)
+		env.acc[code] = id
+	}
+	rows.Close()
+	rows, _ = pool.Query(ctx, `select code, id from public.fin_categories where office_id = $1`, env.office)
+	for rows.Next() {
+		var code string
+		var id uuid.UUID
+		_ = rows.Scan(&code, &id)
+		env.cat[code] = id
+	}
+	rows.Close()
+	rows, _ = pool.Query(ctx, `select name, id from public.fin_people where office_id = $1 and kind = 'owner_person'`, env.office)
+	for rows.Next() {
+		var name string
+		var id uuid.UUID
+		_ = rows.Scan(&name, &id)
+		env.person[name] = id
+	}
+	rows.Close()
+	return env
+}
+
+func (env *finTestEnv) call(actor Actor, handler http.HandlerFunc, method, target string, path map[string]string, body any) (int, map[string]any) {
+	env.t.Helper()
+	var reader *strings.Reader
+	switch b := body.(type) {
+	case nil:
+		reader = strings.NewReader("")
+	case string:
+		reader = strings.NewReader(b)
+	default:
+		raw, _ := json.Marshal(b)
+		reader = strings.NewReader(string(raw))
+	}
+	req := httptest.NewRequest(method, target, reader)
+	for k, v := range path {
+		req.SetPathValue(k, v)
+	}
+	req.Header.Set("Idempotency-Key", uuid.NewString())
+	req = req.WithContext(context.WithValue(req.Context(), contextKey{}, actor))
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	out := map[string]any{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func (env *finTestEnv) balance(code string) float64 {
+	env.t.Helper()
+	var v float64
+	if err := env.pool.QueryRow(context.Background(), `select balance_pln::float8 from public.fin_balances($1, current_date + 3650) where code = $2`,
+		env.office, code).Scan(&v); err != nil {
+		env.t.Fatal(err)
+	}
+	return v
+}
+
+func (env *finTestEnv) create(actor Actor, body map[string]any) (int, map[string]any) {
+	return env.call(actor, env.server.handleFinCreateEntry, http.MethodPost, "/v1/finance/entries", nil, body)
+}
+
+func finEntryOf(t *testing.T, out map[string]any) (string, float64) {
+	t.Helper()
+	entry, ok := out["entry"].(map[string]any)
+	if !ok {
+		t.Fatalf("no entry in %v", out)
+	}
+	return entry["id"].(string), entry["version"].(float64)
+}
+
+func TestFinanceEntriesDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	day := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+
+	t.Run("no access without a finance role", func(t *testing.T) {
+		if code, out := env.call(env.none, env.server.handleFinOverview, http.MethodGet, "/v1/finance/overview", nil, nil); code != 403 || out["code"] != finErrForbidden {
+			t.Fatalf("got %d %v", code, out)
+		}
+	})
+
+	cash0, bank0 := env.balance("cash"), env.balance("bank")
+	var basicEntry string
+	var basicVersion float64
+	t.Run("basic adds a cash expense", func(t *testing.T) {
+		code, out := env.create(env.basic, map[string]any{"type": "expense", "occurredOn": day, "amount": 500,
+			"fromAccountId": env.acc["cash"], "categoryId": env.cat["fuel"], "comment": "fuel for the van"})
+		if code != 201 {
+			t.Fatalf("got %d %v", code, out)
+		}
+		basicEntry, basicVersion = finEntryOf(t, out)
+		if got := env.balance("cash"); got != cash0-500 {
+			t.Fatalf("cash %v, want %v", got, cash0-500)
+		}
+		if len(out["balances"].([]any)) < 3 {
+			t.Fatalf("balances missing: %v", out["balances"])
+		}
+	})
+
+	t.Run("owner Banaszek needs Paid by and counts as a contribution", func(t *testing.T) {
+		code, out := env.create(env.basic, map[string]any{"type": "expense", "occurredOn": day, "amount": 2300,
+			"fromAccountId": env.acc["owner_banaszek"], "categoryId": env.cat["exhibition"]})
+		if code != 400 || out["code"] != finErrValidation {
+			t.Fatalf("got %d %v", code, out)
+		}
+		from := time.Now().AddDate(0, 0, -2)
+		before, _ := finOwners(context.Background(), env.pool, env.office, from, time.Now(), false)
+		code, out = env.create(env.basic, map[string]any{"type": "expense", "occurredOn": day, "amount": 2300,
+			"fromAccountId": env.acc["owner_banaszek"], "categoryId": env.cat["exhibition"], "personId": env.person["Norbert"]})
+		if code != 201 {
+			t.Fatalf("got %d %v", code, out)
+		}
+		after, _ := finOwners(context.Background(), env.pool, env.office, from, time.Now(), false)
+		if after.Banaszek-before.Banaszek != 2300 {
+			t.Fatalf("Banaszek contribution %v → %v", before.Banaszek, after.Banaszek)
+		}
+	})
+
+	t.Run("contribution and EUR transfer", func(t *testing.T) {
+		code, out := env.create(env.manager, map[string]any{"type": "contribution", "occurredOn": day, "amount": 5000,
+			"fromAccountId": env.acc["owner_nick"], "toAccountId": env.acc["bank"]})
+		if code != 201 {
+			t.Fatalf("got %d %v", code, out)
+		}
+		code, out = env.create(env.manager, map[string]any{"type": "transfer", "occurredOn": day, "amount": 100, "currency": "EUR",
+			"fromAccountId": env.acc["bank"], "toAccountId": env.acc["cash"]})
+		if code != 201 {
+			t.Fatalf("got %d %v", code, out)
+		}
+		entry := out["entry"].(map[string]any)
+		if entry["amountPln"].(float64) != 444 || entry["rate"].(float64) != 4.44 {
+			t.Fatalf("EUR entry %v", entry)
+		}
+		if got := env.balance("bank"); got != bank0+5000-444 {
+			t.Fatalf("bank %v, want %v", got, bank0+5000-444)
+		}
+	})
+
+	path := map[string]string{"entryId": basicEntry}
+	target := "/v1/finance/entries/" + basicEntry
+	t.Run("basic edits own entry, version conflict, manager verifies, basic locked out", func(t *testing.T) {
+		code, out := env.call(env.basic, env.server.handleFinUpdateEntry, http.MethodPatch, target, path, map[string]any{"amount": 450, "version": basicVersion})
+		if code != 200 {
+			t.Fatalf("got %d %v", code, out)
+		}
+		_, v2 := finEntryOf(t, out)
+		code, out = env.call(env.basic, env.server.handleFinUpdateEntry, http.MethodPatch, target, path, map[string]any{"amount": 400, "version": basicVersion})
+		if code != 409 || out["code"] != finErrVersion {
+			t.Fatalf("stale version: %d %v", code, out)
+		}
+		code, out = env.call(env.basic, env.server.handleFinBulkEntries, http.MethodPost, "/v1/finance/entries/bulk", nil, map[string]any{"ids": []string{basicEntry}, "action": "verify"})
+		if code != 403 {
+			t.Fatalf("basic bulk: %d %v", code, out)
+		}
+		code, out = env.call(env.manager, env.server.handleFinBulkEntries, http.MethodPost, "/v1/finance/entries/bulk", nil, map[string]any{"ids": []string{basicEntry}, "action": "verify"})
+		if code != 200 || out["updated"].(float64) != 1 {
+			t.Fatalf("verify: %d %v", code, out)
+		}
+		code, out = env.call(env.basic, env.server.handleFinUpdateEntry, http.MethodPatch, target, path, map[string]any{"amount": 400, "version": v2 + 1})
+		if code != 403 {
+			t.Fatalf("basic edits verified entry: %d %v", code, out)
+		}
+		code, out = env.call(env.basic, env.server.handleFinGetEntry, http.MethodGet, target, path, nil)
+		if code != 200 || len(out["history"].([]any)) != 3 {
+			t.Fatalf("detail: %d %v", code, out)
+		}
+		perms := out["permissions"].(map[string]any)
+		if perms["canEdit"] != false || perms["canVerify"] != false {
+			t.Fatalf("basic permissions on a verified entry: %v", perms)
+		}
+	})
+
+	t.Run("soft delete is excluded from balances and listed as deleted", func(t *testing.T) {
+		before := env.balance("cash")
+		code, out := env.call(env.manager, env.server.handleFinDeleteEntry, http.MethodDelete, target, path, nil)
+		if code != 200 {
+			t.Fatalf("delete: %d %v", code, out)
+		}
+		if got := env.balance("cash"); got != before+450 {
+			t.Fatalf("cash after delete %v, want %v", got, before+450)
+		}
+		code, out = env.call(env.manager, env.server.handleFinListEntries, http.MethodGet, "/v1/finance/entries?status=deleted&q=van", nil, nil)
+		if code != 200 || len(out["items"].([]any)) != 1 {
+			t.Fatalf("deleted list: %d %v", code, out)
+		}
+	})
+
+	t.Run("closed month: 409 for manager, owner may write", func(t *testing.T) {
+		mustExec(t, env.pool, `insert into public.fin_month_closes (office_id, month, closed_by, closed_at) values ($1, '2020-01-01', $2, now())
+			on conflict (office_id, month) do update set closed_at = now(), closed_by = excluded.closed_by, reopened_at = null`, env.office, env.manager.ID)
+		body := map[string]any{"type": "transfer", "occurredOn": "2020-01-15", "amount": 10, "fromAccountId": env.acc["bank"], "toAccountId": env.acc["cash"]}
+		if code, out := env.create(env.manager, body); code != 409 || out["code"] != finErrMonthClosed {
+			t.Fatalf("manager: %d %v", code, out)
+		}
+		if code, out := env.create(env.owner, body); code != 201 {
+			t.Fatalf("owner: %d %v", code, out)
+		}
+	})
+
+	t.Run("me flags", func(t *testing.T) {
+		for _, c := range []struct {
+			actor  Actor
+			view   bool
+			manage bool
+		}{{env.basic, true, false}, {env.manager, true, true}, {env.owner, true, true}, {env.none, false, false}} {
+			role, err := finRoleFor(context.Background(), env.pool, c.actor)
+			if err != nil || (role != "") != c.view || (role == finRoleOwner || role == finRoleManager) != c.manage {
+				t.Fatalf("%v: role %q %v", c.actor.DisplayName, role, err)
+			}
+		}
+	})
+
+	t.Run("overview and list totals", func(t *testing.T) {
+		code, out := env.call(env.basic, env.server.handleFinOverview, http.MethodGet, "/v1/finance/overview", nil, nil)
+		if code != 200 || out["balances"] == nil || out["recent"] == nil {
+			t.Fatalf("overview: %d %v", code, out)
+		}
+		code, out = env.call(env.basic, env.server.handleFinLookups, http.MethodGet, "/v1/finance/lookups", nil, nil)
+		if code != 200 || out["role"] != "basic" || out["eurRate"].(float64) != 4.44 || len(out["templates"].([]any)) == 0 {
+			t.Fatalf("lookups: %d %v", code, out)
+		}
+	})
+}
+
+// finFakeStorage pretends every upload succeeded; finFakeObjects holds the bytes GetObject returns.
+type finFakeStorage struct{}
+
+var finFakeObjects = map[string][]byte{}
+
+func (finFakeStorage) PresignGet(_ context.Context, in storage.PresignGetInput) (storage.PresignGetResult, error) {
+	return storage.PresignGetResult{URL: "https://storage.test/" + in.Key, ExpiresAt: time.Now().Add(in.Expires)}, nil
+}
+
+func (finFakeStorage) PresignPut(_ context.Context, in storage.PresignPutInput) (storage.PresignPutResult, error) {
+	return storage.PresignPutResult{URL: "https://storage.test/" + in.Key, Method: "PUT", Headers: map[string]string{"Content-Type": in.ContentType}, ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+
+func (finFakeStorage) HeadObject(_ context.Context, in storage.HeadObjectInput) (storage.HeadObjectResult, error) {
+	if data, ok := finFakeObjects[in.Key]; ok {
+		return storage.HeadObjectResult{SizeBytes: int64(len(data))}, nil
+	}
+	return storage.HeadObjectResult{SizeBytes: 1000}, nil
+}
+
+func (finFakeStorage) GetObject(_ context.Context, in storage.HeadObjectInput, _ int64) ([]byte, error) {
+	if data, ok := finFakeObjects[in.Key]; ok {
+		return data, nil
+	}
+	return nil, storage.ErrNotConfigured
+}

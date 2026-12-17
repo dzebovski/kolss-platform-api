@@ -32,6 +32,10 @@ func (f fakeDocumentStorage) HeadObject(context.Context, storage.HeadObjectInput
 	return storage.HeadObjectResult{SizeBytes: f.size, ContentType: "application/pdf"}, nil
 }
 
+func (fakeDocumentStorage) GetObject(context.Context, storage.HeadObjectInput, int64) ([]byte, error) {
+	return nil, storage.ErrNotConfigured
+}
+
 // TestLeadDocumentsDB runs the W11 upload → confirm → list flow against a disposable database
 // (KOLSS_TEST_DATABASE_URL) with a fake object storage.
 func TestLeadDocumentsDB(t *testing.T) {

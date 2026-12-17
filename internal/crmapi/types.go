@@ -96,6 +96,11 @@ type Permissions struct {
 	// showing that control to super admin only regardless of this value. Only the CRM v2 UI is
 	// meant to read it.
 	CanChangeLeadManager bool `json:"canChangeLeadManager"`
+	// Finance portal (F-D2, F-D12): view = owner (super admin) or a fin_members row; manage = owner or
+	// manager. FinanceRole is "owner" | "manager" | "basic" | null.
+	CanViewFinance   bool    `json:"canViewFinance"`
+	CanManageFinance bool    `json:"canManageFinance"`
+	FinanceRole      *string `json:"financeRole"`
 }
 
 type MeResponse struct {

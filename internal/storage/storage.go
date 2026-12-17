@@ -55,6 +55,8 @@ type ObjectStorage interface {
 	PresignGet(ctx context.Context, in PresignGetInput) (PresignGetResult, error)
 	PresignPut(ctx context.Context, in PresignPutInput) (PresignPutResult, error)
 	HeadObject(ctx context.Context, in HeadObjectInput) (HeadObjectResult, error)
+	// GetObject reads a small object (finance bank-statement CSV, ≤ 1 MB) into memory; maxBytes caps it.
+	GetObject(ctx context.Context, in HeadObjectInput, maxBytes int64) ([]byte, error)
 }
 
 // NilStorage rejects every object storage operation when S3 is not configured.
@@ -70,4 +72,8 @@ func (NilStorage) PresignPut(context.Context, PresignPutInput) (PresignPutResult
 
 func (NilStorage) HeadObject(context.Context, HeadObjectInput) (HeadObjectResult, error) {
 	return HeadObjectResult{}, ErrNotConfigured
+}
+
+func (NilStorage) GetObject(context.Context, HeadObjectInput, int64) ([]byte, error) {
+	return nil, ErrNotConfigured
 }

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -109,4 +110,25 @@ func (s *S3) HeadObject(ctx context.Context, in HeadObjectInput) (HeadObjectResu
 		result.ContentType = *out.ContentType
 	}
 	return result, nil
+}
+
+// GetObject downloads a small object (finance bank-statement CSV) into memory. Objects larger than
+// maxBytes are rejected.
+func (s *S3) GetObject(ctx context.Context, in HeadObjectInput, maxBytes int64) ([]byte, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(in.Bucket),
+		Key:    aws.String(in.Key),
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer out.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(out.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("object larger than %d bytes", maxBytes)
+	}
+	return data, nil
 }

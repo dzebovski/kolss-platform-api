@@ -94,8 +94,10 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	// Join auth.users for emails and aggregate offices once — avoid Auth Admin pagination (504 risk).
 	rows, err := s.pool.Query(r.Context(), `
 		select p.id, to_jsonb(p), coalesce(u.email, ''),
-			coalesce(offices.offices, '[]'::jsonb)
+			coalesce(offices.offices, '[]'::jsonb),
+			case when p.role::text = 'super_admin' then 'owner' else fm.role end
 		from public.profiles p
+		left join public.fin_members fm on fm.profile_id = p.id
 		left join auth.users u on u.id = p.id
 		left join lateral (
 			select jsonb_agg(to_jsonb(o) order by o.code) as offices
@@ -116,7 +118,8 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		var id uuid.UUID
 		var profile, offices []byte
 		var email string
-		if err := rows.Scan(&id, &profile, &email, &offices); err != nil {
+		var financeRole *string
+		if err := rows.Scan(&id, &profile, &email, &offices, &financeRole); err != nil {
 			s.writeError(w, r, http.StatusInternalServerError, "users_load_failed", "Could not load users", nil)
 			return
 		}
@@ -124,7 +127,7 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		if email != "" {
 			emailVal = email
 		}
-		items = append(items, map[string]any{"id": id, "email": emailVal, "profile": json.RawMessage(profile), "offices": json.RawMessage(offices)})
+		items = append(items, map[string]any{"id": id, "email": emailVal, "profile": json.RawMessage(profile), "offices": json.RawMessage(offices), "financeRole": financeRole})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -142,15 +145,17 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	// a missing/failed admin lookup was returning 404 even when the profile exists.
 	var profile, offices []byte
 	var email string
+	var financeRole *string
 	err = s.pool.QueryRow(r.Context(), `
 		select to_jsonb(p), coalesce(u.email, ''),
 			coalesce((select jsonb_agg(to_jsonb(o) order by o.code)
 				from public.user_office_memberships m join public.offices o on o.id=m.office_id
-				where m.user_id=p.id),'[]'::jsonb)
+				where m.user_id=p.id),'[]'::jsonb),
+			case when p.role::text = 'super_admin' then 'owner' else (select fm.role from public.fin_members fm where fm.profile_id = p.id) end
 		from public.profiles p
 		left join auth.users u on u.id = p.id
 		where p.id=$1
-	`, userID).Scan(&profile, &email, &offices)
+	`, userID).Scan(&profile, &email, &offices, &financeRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeError(w, r, http.StatusNotFound, "user_not_found", "User not found", nil)
 		return
@@ -163,7 +168,7 @@ func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
 	if email != "" {
 		emailVal = email
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": userID, "email": emailVal, "profile": json.RawMessage(profile), "offices": json.RawMessage(offices)})
+	writeJSON(w, http.StatusOK, map[string]any{"id": userID, "email": emailVal, "profile": json.RawMessage(profile), "offices": json.RawMessage(offices), "financeRole": financeRole})
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {

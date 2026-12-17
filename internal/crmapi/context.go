@@ -51,6 +51,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// (CanEditLead + an active-office-member check on the new assignee).
 		CanChangeLeadManager: actor.IsSuperAdmin() || len(actor.OfficeIDs) > 0,
 	}
+	finRole, err := finRoleFor(r.Context(), s.pool, actor)
+	if err != nil {
+		s.writeError(w, r, http.StatusInternalServerError, "profile_load_failed", "Could not load profile", nil)
+		return
+	}
+	if finRole != "" {
+		response.Permissions.CanViewFinance = true
+		response.Permissions.CanManageFinance = finRole == finRoleOwner || finRole == finRoleManager
+		response.Permissions.FinanceRole = &finRole
+	}
 	writeJSON(w, http.StatusOK, response)
 }
 

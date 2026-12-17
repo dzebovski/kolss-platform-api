@@ -204,6 +204,21 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Delete("/v1/hr/holidays/{holidayId}", s.handleHRDeleteHoliday)
 			r.Get("/v1/hr/reports", s.handleHRReport)
 			r.Get("/v1/hr/reports/export", s.handleHRReportExport)
+			// Finance portal (FB0)
+			r.Put("/v1/users/{userId}/finance-access", s.handlePutFinanceAccess)
+			r.Delete("/v1/users/{userId}/finance-access", s.handleDeleteFinanceAccess)
+			r.Get("/v1/finance/overview", s.handleFinOverview)
+			r.Get("/v1/finance/lookups", s.handleFinLookups)
+			r.Get("/v1/finance/entries", s.handleFinListEntries)
+			r.Post("/v1/finance/entries", s.handleFinCreateEntry)
+			r.Post("/v1/finance/entries/bulk", s.handleFinBulkEntries)
+			r.Get("/v1/finance/entries/{entryId}", s.handleFinGetEntry)
+			r.Patch("/v1/finance/entries/{entryId}", s.handleFinUpdateEntry)
+			r.Delete("/v1/finance/entries/{entryId}", s.handleFinDeleteEntry)
+			r.Post("/v1/finance/files", s.handleFinCreateFile)
+			r.Post("/v1/finance/files/{fileId}/confirm", s.handleFinConfirmFile)
+			r.Get("/v1/finance/files/{fileId}/download-url", s.handleFinFileDownloadURL)
+			r.Delete("/v1/finance/files/{fileId}", s.handleFinDeleteFile)
 		})
 
 		for _, pattern := range crmCORSRoutePatterns {
@@ -324,6 +339,16 @@ var crmCORSRoutePatterns = []string{
 	"/v1/hr/holidays/{holidayId}",
 	"/v1/hr/reports",
 	"/v1/hr/reports/export",
+	"/v1/users/{userId}/finance-access",
+	"/v1/finance/overview",
+	"/v1/finance/lookups",
+	"/v1/finance/entries",
+	"/v1/finance/entries/bulk",
+	"/v1/finance/entries/{entryId}",
+	"/v1/finance/files",
+	"/v1/finance/files/{fileId}",
+	"/v1/finance/files/{fileId}/confirm",
+	"/v1/finance/files/{fileId}/download-url",
 }
 
 func (s *Server) BaseMiddleware(next http.Handler) http.Handler {
