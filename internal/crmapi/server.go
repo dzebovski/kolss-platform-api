@@ -219,6 +219,13 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Post("/v1/finance/files/{fileId}/confirm", s.handleFinConfirmFile)
 			r.Get("/v1/finance/files/{fileId}/download-url", s.handleFinFileDownloadURL)
 			r.Delete("/v1/finance/files/{fileId}", s.handleFinDeleteFile)
+			r.Get("/v1/finance/projects", s.handleFinListProjects)
+			r.Post("/v1/finance/projects", s.handleFinCreateProject)
+			r.Get("/v1/finance/projects/{projectId}", s.handleFinGetProject)
+			r.Patch("/v1/finance/projects/{projectId}", s.handleFinUpdateProject)
+			r.Post("/v1/finance/projects/{projectId}/lines", s.handleFinCreateProjectLine)
+			r.Patch("/v1/finance/projects/{projectId}/lines/{lineId}", s.handleFinUpdateProjectLine)
+			r.Delete("/v1/finance/projects/{projectId}/lines/{lineId}", s.handleFinDeleteProjectLine)
 		})
 
 		for _, pattern := range crmCORSRoutePatterns {
@@ -349,6 +356,10 @@ var crmCORSRoutePatterns = []string{
 	"/v1/finance/files/{fileId}",
 	"/v1/finance/files/{fileId}/confirm",
 	"/v1/finance/files/{fileId}/download-url",
+	"/v1/finance/projects",
+	"/v1/finance/projects/{projectId}",
+	"/v1/finance/projects/{projectId}/lines",
+	"/v1/finance/projects/{projectId}/lines/{lineId}",
 }
 
 func (s *Server) BaseMiddleware(next http.Handler) http.Handler {

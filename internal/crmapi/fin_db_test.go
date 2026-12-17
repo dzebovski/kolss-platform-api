@@ -335,3 +335,39 @@ func (finFakeStorage) GetObject(_ context.Context, in storage.HeadObjectInput, _
 	}
 	return nil, storage.ErrNotConfigured
 }
+
+func TestFinanceProjectsDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	day := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	if code, _ := env.call(env.basic, env.server.handleFinCreateProject, http.MethodPost, "/v1/finance/projects", nil, map[string]any{"name": "X", "contractValue": 1}); code != 403 {
+		t.Fatalf("basic creates a project: %d", code)
+	}
+	code, out := env.call(env.manager, env.server.handleFinCreateProject, http.MethodPost, "/v1/finance/projects", nil, map[string]any{
+		"name": "Kitchen Wilanów", "contractValue": 42000, "lines": []map[string]any{{"name": "Production", "planned": 24000}, {"name": "Transport", "planned": 1200}}})
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	project := out["project"].(map[string]any)
+	pid := project["id"].(string)
+	lines := out["lines"].([]any)
+	transport := lines[1].(map[string]any)["id"].(string)
+	if project["expectedMarginPln"].(float64) != 16800 {
+		t.Fatalf("expected margin %v", project["expectedMarginPln"])
+	}
+	if code, out := env.create(env.basic, map[string]any{"type": "income", "occurredOn": day, "amount": 18000, "toAccountId": env.acc["bank"], "projectId": pid}); code != 201 {
+		t.Fatalf("income: %d %v", code, out)
+	}
+	if code, out := env.create(env.basic, map[string]any{"type": "expense", "occurredOn": day, "amount": 1300, "fromAccountId": env.acc["bank"],
+		"categoryId": env.cat["transport"], "projectId": pid, "projectLineId": transport}); code != 201 {
+		t.Fatalf("expense: %d %v", code, out)
+	}
+	code, out = env.call(env.basic, env.server.handleFinGetProject, http.MethodGet, "/v1/finance/projects/"+pid, map[string]string{"projectId": pid}, nil)
+	if code != 200 {
+		t.Fatalf("get: %d %v", code, out)
+	}
+	p := out["project"].(map[string]any)
+	line := out["lines"].([]any)[1].(map[string]any)
+	if p["receivedPln"].(float64) != 18000 || p["spentPln"].(float64) != 1300 || line["actualPln"].(float64) != 1300 || line["overBudget"] != true || p["overBudget"] != true {
+		t.Fatalf("totals: %v / %v", p, line)
+	}
+}
