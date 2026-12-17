@@ -231,6 +231,18 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Get("/v1/finance/imports", s.handleFinListImports)
 			r.Post("/v1/finance/imports", s.handleFinImportCommit)
 			r.Post("/v1/finance/imports/{importId}/undo", s.handleFinUndoImport)
+			r.Get("/v1/finance/categories", s.handleFinListCategories)
+			r.Post("/v1/finance/categories", s.handleFinCreateCategory)
+			r.Patch("/v1/finance/categories/{categoryId}", s.handleFinUpdateCategory)
+			r.Get("/v1/finance/people", s.handleFinListPeople)
+			r.Post("/v1/finance/people", s.handleFinCreatePerson)
+			r.Patch("/v1/finance/people/{personId}", s.handleFinUpdatePerson)
+			r.Get("/v1/finance/month-closes", s.handleFinListMonthCloses)
+			r.Post("/v1/finance/month-closes/{month}/close", s.handleFinCloseMonth)
+			r.Post("/v1/finance/month-closes/{month}/reopen", s.handleFinReopenMonth)
+			r.Post("/v1/finance/cash-count", s.handleFinCashCount)
+			r.Get("/v1/finance/settings", s.handleFinGetSettings)
+			r.Put("/v1/finance/settings", s.handleFinPutSettings)
 		})
 
 		for _, pattern := range crmCORSRoutePatterns {
@@ -369,6 +381,15 @@ var crmCORSRoutePatterns = []string{
 	"/v1/finance/imports",
 	"/v1/finance/imports/preview",
 	"/v1/finance/imports/{importId}/undo",
+	"/v1/finance/categories",
+	"/v1/finance/categories/{categoryId}",
+	"/v1/finance/people",
+	"/v1/finance/people/{personId}",
+	"/v1/finance/month-closes",
+	"/v1/finance/month-closes/{month}/close",
+	"/v1/finance/month-closes/{month}/reopen",
+	"/v1/finance/cash-count",
+	"/v1/finance/settings",
 }
 
 func (s *Server) BaseMiddleware(next http.Handler) http.Handler {

@@ -74,6 +74,7 @@ func newFinTestEnv(t *testing.T) *finTestEnv {
 		mustExec(t, pool, `delete from public.fin_projects where created_by = any($1::uuid[])`, users)
 		mustExec(t, pool, `delete from public.fin_month_closes where closed_by = any($1::uuid[]) or reopened_by = any($1::uuid[])`, users)
 		mustExec(t, pool, `delete from public.fin_access_log where profile_id = any($1::uuid[])`, users)
+		mustExec(t, pool, `update public.fin_settings set updated_by = null where updated_by = any($1::uuid[])`, users)
 		mustExec(t, pool, `delete from public.api_idempotency_keys where actor_id = any($1::uuid[])`, users)
 		mustExec(t, pool, `delete from public.profiles where id = any($1::uuid[])`, users)
 		mustExec(t, pool, `delete from auth.users where id = any($1::uuid[])`, users)
@@ -472,5 +473,84 @@ func TestFinanceImportDB(t *testing.T) {
 	mustExec(t, env.pool, `update public.fin_files set mime_type = 'application/pdf' where id = $1`, fileID)
 	if code, out := env.call(env.manager, env.server.handleFinImportPreview, http.MethodPost, "/v1/finance/imports/preview", nil, body); code != 400 || out["code"] != finErrImportFormat {
 		t.Fatalf("pdf: %d %v", code, out)
+	}
+}
+
+func TestFinanceAdminDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	t.Cleanup(func() {
+		mustExec(t, env.pool, `delete from public.fin_categories where code = 'test_snacks'`)
+		mustExec(t, env.pool, `delete from public.fin_people where name = 'Test Andrii'`)
+	})
+	if code, _ := env.call(env.basic, env.server.handleFinCreateCategory, http.MethodPost, "/v1/finance/categories", nil, map[string]any{"nameEn": "Test snacks"}); code != 403 {
+		t.Fatalf("basic category: %d", code)
+	}
+	code, out := env.call(env.manager, env.server.handleFinCreateCategory, http.MethodPost, "/v1/finance/categories", nil, map[string]any{"nameEn": "Test snacks"})
+	if code != 201 || out["code"] != "test_snacks" || out["namePl"] != "Test snacks" {
+		t.Fatalf("category: %d %v", code, out)
+	}
+	cid := out["id"].(string)
+	if code, out := env.call(env.manager, env.server.handleFinUpdateCategory, http.MethodPatch, "/x", map[string]string{"categoryId": cid}, map[string]any{"isActive": false}); code != 200 || out["isActive"] != false {
+		t.Fatalf("deactivate: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinCreatePerson, http.MethodPost, "/v1/finance/people", nil,
+		map[string]any{"name": "Test Andrii", "kind": "employee", "monthlyRate": 5000, "taxPercent": 10, "paysAs": "salary"})
+	if code != 201 || out["monthlyRate"].(float64) != 5000 {
+		t.Fatalf("person: %d %v", code, out)
+	}
+	pid := out["id"].(string)
+	if code, out := env.call(env.manager, env.server.handleFinUpdatePerson, http.MethodPatch, "/x", map[string]string{"personId": pid}, map[string]any{"taxAmount": 300}); code != 200 || out["taxPercent"] != nil {
+		t.Fatalf("tax switch: %d %v", code, out)
+	}
+	if code, _ := env.call(env.manager, env.server.handleFinCreatePerson, http.MethodPost, "/v1/finance/people", nil, map[string]any{"name": "X", "kind": "owner_person"}); code != 400 {
+		t.Fatalf("owner person without account: %d", code)
+	}
+
+	// Count cash: difference → adjustment entry; zero difference → only a marker.
+	cash := env.balance("cash") + 100
+	if code, out := env.create(env.manager, map[string]any{"type": "contribution", "occurredOn": time.Now().AddDate(0, 0, -1).Format("2006-01-02"),
+		"amount": 100 + max(0, -cash), "fromAccountId": env.acc["owner_nick"], "toAccountId": env.acc["cash"]}); code != 201 {
+		t.Fatalf("top up: %d %v", code, out)
+	}
+	cash = env.balance("cash")
+	code, out = env.call(env.manager, env.server.handleFinCashCount, http.MethodPost, "/v1/finance/cash-count", nil, map[string]any{"countedPln": cash - 50})
+	if code != 400 {
+		t.Fatalf("count without reason: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinCashCount, http.MethodPost, "/v1/finance/cash-count", nil, map[string]any{"countedPln": cash - 50, "reason": "short"})
+	if code != 201 || out["differencePln"].(float64) != -50 || out["entry"] == nil || env.balance("cash") != cash-50 {
+		t.Fatalf("count: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinCashCount, http.MethodPost, "/v1/finance/cash-count", nil, map[string]any{"countedPln": cash - 50})
+	if code != 201 || out["entry"] != nil {
+		t.Fatalf("zero count: %d %v", code, out)
+	}
+
+	// Month close: blocked by "to verify", forced by the owner, reopened by the manager.
+	month := "2021-03"
+	path := map[string]string{"month": month}
+	if code, out := env.create(env.owner, map[string]any{"type": "transfer", "occurredOn": "2021-03-10", "amount": 1, "fromAccountId": env.acc["bank"], "toAccountId": env.acc["cash"]}); code != 201 {
+		t.Fatalf("seed entry: %d %v", code, out)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinCloseMonth, http.MethodPost, "/x", path, nil); code != 409 || out["code"] != finErrValidation {
+		t.Fatalf("close blocked: %d %v", code, out)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinCloseMonth, http.MethodPost, "/x", path, map[string]any{"force": true}); code != 409 {
+		t.Fatalf("manager force: %d %v", code, out)
+	}
+	if code, out := env.call(env.owner, env.server.handleFinCloseMonth, http.MethodPost, "/x", path, map[string]any{"force": true}); code != 200 || out["isClosed"] != true {
+		t.Fatalf("owner force: %d %v", code, out)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinReopenMonth, http.MethodPost, "/x", path, nil); code != 200 || out["isClosed"] != false {
+		t.Fatalf("reopen: %d %v", code, out)
+	}
+	mustExec(t, env.pool, `delete from public.fin_month_closes where office_id = $1 and month = '2021-03-01'`, env.office)
+
+	// Settings: manager changes the EUR rate, basic cannot.
+	if code, _ := env.call(env.basic, env.server.handleFinPutSettings, http.MethodPut, "/x", nil, map[string]any{"eurRate": 4.5}); code != 403 {
+		t.Fatalf("basic settings: %d", code)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinPutSettings, http.MethodPut, "/x", nil, map[string]any{"eurRate": 4.44}); code != 200 {
+		t.Fatalf("settings: %d %v", code, out)
 	}
 }
