@@ -572,3 +572,43 @@ func TestFinanceAdminDB(t *testing.T) {
 		t.Fatalf("settings: %d %v", code, out)
 	}
 }
+
+func TestFinanceCrmLinkDB(t *testing.T) {
+	env := newFinTestEnv(t)
+	ctx := context.Background()
+	leadID := uuid.New()
+	mustExec(t, env.pool, `insert into public.leads (id, office_id, external_lead_id, name, phone) values ($1, $2, $3, 'Test Żaneta Kowalskaxq', '+48600000000')`, leadID, env.office, leadID.String())
+	t.Cleanup(func() { mustExec(t, env.pool, `delete from public.leads where id = $1`, leadID) })
+	var ref string
+	if err := env.pool.QueryRow(ctx, `select reference_id from public.leads where id = $1`, leadID).Scan(&ref); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := env.call(env.basic, env.server.handleFinCrmLeads, http.MethodGet, "/v1/finance/crm-leads?q="+ref, nil, nil); code != 403 {
+		t.Fatalf("basic searches leads: %d", code)
+	}
+	if code, _ := env.call(env.manager, env.server.handleFinCrmLeads, http.MethodGet, "/v1/finance/crm-leads?q=w9", nil, nil); code != 400 {
+		t.Fatalf("short query: %d", code)
+	}
+	code, out := env.call(env.manager, env.server.handleFinCrmLeads, http.MethodGet, "/v1/finance/crm-leads?q=kowalskax", nil, nil)
+	items, _ := out["items"].([]any)
+	if code != 200 || len(items) != 1 || items[0].(map[string]any)["code"] != ref {
+		t.Fatalf("search by name: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinCreateProject, http.MethodPost, "/v1/finance/projects", nil,
+		map[string]any{"name": "Test link", "contractValue": 0, "crmCode": ref})
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	pid := out["project"].(map[string]any)["id"].(string)
+	day := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	if code, out := env.create(env.manager, map[string]any{"type": "expense", "occurredOn": day, "amount": 500, "fromAccountId": env.acc["bank"],
+		"categoryId": env.cat["transport"], "comment": "Transport KOWALSKAXQ kuchnia"}); code != 201 {
+		t.Fatalf("income: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinProjectSuggestions, http.MethodGet, "/v1/finance/projects/"+pid+"/suggestions",
+		map[string]string{"projectId": pid}, nil)
+	items, _ = out["items"].([]any)
+	if code != 200 || len(items) != 1 {
+		t.Fatalf("suggestions: %d %v", code, out)
+	}
+}

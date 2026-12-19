@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.50.0
+  version: 2.51.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -2866,6 +2866,30 @@ paths:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/FinProjectDetail' } } } }
         '400': { $ref: '#/components/responses/CRMError' }
         '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/crm-leads:
+    get:
+      tags: [Finance]
+      operationId: searchFinanceCrmLeads
+      summary: 'Search CRM leads of the Finance office by code prefix or client name, read-only (manager+, 2.51.0)'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 3, maxLength: 80 } }
+      responses:
+        '200': { description: Up to 10 leads, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/FinCrmLead' } } } } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
+        '403': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects/{projectId}/suggestions:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [Finance]
+      operationId: getFinanceProjectSuggestions
+      summary: 'Unlinked income / expense entries whose comment or bank counterparty mentions the project, its CRM code or client (manager+, 2.51.0)'
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Suggestions, content: { application/json: { schema: { type: object, required: [tokens, items], properties: { tokens: { type: array, items: { type: string } }, items: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } } } } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
   /v1/finance/projects/{projectId}:
     parameters:
       - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3664,6 +3688,30 @@ components:
         entriesCount: { type: integer }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    FinCrmLead:
+      type: object
+      required: [leadId, code]
+      properties:
+        leadId: { type: string, format: uuid }
+        code: { type: string, description: 'Lead reference id, e.g. w0257' }
+        name: { type: [string, 'null'] }
+        clientStatus: { type: [string, 'null'] }
+        v2Status: { type: [string, 'null'] }
+        crmProjectId: { type: [string, 'null'], format: uuid, description: CRM project of the lead, if any }
+        contract:
+          type: [object, 'null']
+          description: Latest signed contract with an amount
+          properties:
+            amount: { type: number }
+            currency: { type: string }
+            signedAt: { type: [string, 'null'], format: date-time }
+            number: { type: [string, 'null'] }
+        linkedProject:
+          type: [object, 'null']
+          description: Finance project already using this code
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
     FinProjectLine:
       type: object
       properties:

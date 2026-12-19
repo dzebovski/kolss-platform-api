@@ -1,4 +1,4 @@
-# Finance portal contract (API 2.50.0)
+# Finance portal contract (API 2.51.0)
 
 Plan and decisions F-D1…F-D12: `kolss/web/.agents/skills/how-to-dev-kolss/references/finance-portal-plan.md`;
 development brief FB0: `finance-portal-dev-prompt.md` in the same folder.
@@ -169,3 +169,7 @@ and an `adjustment` (to verify, dated today) brings the cash balance to the coun
 ## 2.50.0 (2026-12-19)
 
 Project budget lines get `currency` (PLN/EUR), `rate` (1 for PLN; EUR default = office EUR rate, editable), `comment` and computed `plannedPln` = planned × rate. Project totals (`plannedPln`, expected margin, over-budget) use `plannedPln`. Migration `20261219100000_fin_project_lines_currency.sql`.
+
+## 2.51.0 (2026-12-19)
+
+`GET /v1/finance/crm-leads?q=` (manager+): read-only search of the office's leads by code prefix or client name (min 3 chars), with the lead's CRM project id, latest signed contract (amount, currency) and the Finance project already using the code. `GET /v1/finance/projects/{id}/suggestions` (manager+): unlinked income/expense entries whose comment or bank counterparty contains the project name, CRM code or client name (Polish diacritics folded). Linking uses the existing bulk `set_project`.
