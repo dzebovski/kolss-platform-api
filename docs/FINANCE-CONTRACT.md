@@ -1,4 +1,4 @@
-# Finance portal contract (API 2.49.0)
+# Finance portal contract (API 2.50.0)
 
 Plan and decisions F-D1…F-D12: `kolss/web/.agents/skills/how-to-dev-kolss/references/finance-portal-plan.md`;
 development brief FB0: `finance-portal-dev-prompt.md` in the same folder.
@@ -165,3 +165,7 @@ and an `adjustment` (to verify, dated today) brings the cash balance to the coun
 ## Idempotency
 
 `Idempotency-Key` is required on every POST and honoured when sent on PATCH / PUT / DELETE (replays return the stored response).
+
+## 2.50.0 (2026-12-19)
+
+Project budget lines get `currency` (PLN/EUR), `rate` (1 for PLN; EUR default = office EUR rate, editable), `comment` and computed `plannedPln` = planned × rate. Project totals (`plannedPln`, expected margin, over-budget) use `plannedPln`. Migration `20261219100000_fin_project_lines_currency.sql`.

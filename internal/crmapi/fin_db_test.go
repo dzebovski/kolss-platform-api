@@ -371,6 +371,24 @@ func TestFinanceProjectsDB(t *testing.T) {
 	if p["receivedPln"].(float64) != 18000 || p["spentPln"].(float64) != 1300 || line["actualPln"].(float64) != 1300 || line["overBudget"] != true || p["overBudget"] != true {
 		t.Fatalf("totals: %v / %v", p, line)
 	}
+	// EUR line with its own rate and a comment: totals use planned × rate.
+	code, out = env.call(env.manager, env.server.handleFinCreateProjectLine, http.MethodPost, "/v1/finance/projects/"+pid+"/lines",
+		map[string]string{"projectId": pid}, map[string]any{"name": "Appliances", "planned": 1000, "currency": "EUR", "rate": 4.5, "comment": " from DE "})
+	if code != 201 {
+		t.Fatalf("eur line: %d %v", code, out)
+	}
+	eur := out["lines"].([]any)[2].(map[string]any)
+	if eur["plannedPln"].(float64) != 4500 || eur["rate"].(float64) != 4.5 || eur["comment"] != "from DE" ||
+		out["project"].(map[string]any)["expectedMarginPln"].(float64) != 12300 {
+		t.Fatalf("eur line totals: %v / %v", eur, out["project"])
+	}
+	eurID := eur["id"].(string)
+	code, out = env.call(env.manager, env.server.handleFinUpdateProjectLine, http.MethodPatch, "/v1/finance/projects/"+pid+"/lines/"+eurID,
+		map[string]string{"projectId": pid, "lineId": eurID}, map[string]any{"currency": "PLN", "comment": ""})
+	eur = out["lines"].([]any)[2].(map[string]any)
+	if code != 200 || eur["rate"].(float64) != 1 || eur["plannedPln"].(float64) != 1000 || eur["comment"] != nil {
+		t.Fatalf("eur → pln: %d %v", code, eur)
+	}
 }
 
 func TestFinanceReportsDB(t *testing.T) {

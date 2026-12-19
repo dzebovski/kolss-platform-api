@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -30,7 +31,7 @@ const finProjectJSON = `jsonb_build_object(
 	'currentMarginPln', coalesce(t.received_pln, 0) - coalesce(t.spent_pln, 0),
 	'overBudget', coalesce(t.spent_pln, 0) > coalesce(lp.planned, 0) and coalesce(lp.planned, 0) > 0
 		or exists(select 1 from public.fin_project_lines l2 left join public.fin_project_line_totals(pr.id) lt on lt.project_line_id = l2.id
-			where l2.project_id = pr.id and coalesce(lt.spent_pln, 0) > l2.planned),
+			where l2.project_id = pr.id and coalesce(lt.spent_pln, 0) > l2.planned_pln),
 	'lastEntryOn', t.last_entry_on, 'entriesCount', coalesce(t.entries, 0),
 	'createdAt', pr.created_at, 'updatedAt', pr.updated_at
 )`
@@ -39,15 +40,23 @@ const finProjectFrom = `
 	from public.fin_projects pr
 	left join public.fin_settings s on s.office_id = pr.office_id
 	left join public.fin_project_totals($1, $2::date, $3::date) t on t.project_id = pr.id
-	left join lateral (select sum(l.planned) as planned, count(*) as lines from public.fin_project_lines l where l.project_id = pr.id) lp on true
+	left join lateral (select sum(l.planned_pln) as planned, count(*) as lines from public.fin_project_lines l where l.project_id = pr.id) lp on true
 `
 
+// Lines: `planned` is in the line currency; EUR lines carry an editable rate (default the office
+// EUR rate), PLN lines rate 1. Totals use planned_pln (generated column).
 type finProjectLineRequest struct {
 	Name       *string    `json:"name"`
 	Planned    *float64   `json:"planned"`
+	Currency   *string    `json:"currency"`
+	Rate       *float64   `json:"rate"`
+	Comment    *string    `json:"comment"`
 	CategoryID *uuid.UUID `json:"categoryId"`
 	Sort       *int       `json:"sort"`
 }
+
+// finLineDefaultRate: the office EUR rate (fin_settings) for a new EUR line without a rate.
+const finLineDefaultRate = `coalesce((select eur_rate from public.fin_settings where office_id = %s), 4.44)`
 
 type finProjectRequest struct {
 	Name          *string                 `json:"name"`
@@ -118,7 +127,28 @@ func finValidateLine(req finProjectLineRequest, create bool) map[string]string {
 	if req.Planned != nil && (*req.Planned < 0 || *req.Planned >= 1e11 || !finHasAtMostDecimals(*req.Planned, 2)) {
 		fields["planned"] = "0 or more, at most 2 decimals"
 	}
+	if req.Currency != nil && *req.Currency != "PLN" && *req.Currency != "EUR" {
+		fields["currency"] = "PLN or EUR"
+	}
+	if req.Rate != nil && (*req.Rate <= 0 || *req.Rate >= 1000 || !finHasAtMostDecimals(*req.Rate, 4)) {
+		fields["rate"] = "More than 0, at most 4 decimals"
+	}
+	if req.Comment != nil && len([]rune(strings.TrimSpace(*req.Comment))) > 1000 {
+		fields["comment"] = "At most 1000 characters"
+	}
 	return fields
+}
+
+// finLineComment trims a line comment; empty means none.
+func finLineComment(c *string) *string {
+	if c == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*c)
+	if t == "" {
+		return nil
+	}
+	return &t
 }
 
 func finNullable(s *string) *string {
@@ -160,8 +190,9 @@ func finProjectDetail(ctx context.Context, q finQuerier, officeID, id uuid.UUID)
 	}
 	lines, err := finQueryJSONList(ctx, q, `
 		select jsonb_build_object('id', l.id, 'name', l.name, 'categoryId', l.category_id, 'planned', l.planned, 'sort', l.sort,
-		  'actualPln', coalesce(lt.spent_pln, 0), 'remainingPln', l.planned - coalesce(lt.spent_pln, 0),
-		  'overBudget', coalesce(lt.spent_pln, 0) > l.planned, 'entriesCount', coalesce(lt.entries, 0))
+		  'currency', l.currency, 'rate', l.rate, 'plannedPln', l.planned_pln, 'comment', l.comment,
+		  'actualPln', coalesce(lt.spent_pln, 0), 'remainingPln', l.planned_pln - coalesce(lt.spent_pln, 0),
+		  'overBudget', coalesce(lt.spent_pln, 0) > l.planned_pln, 'entriesCount', coalesce(lt.entries, 0))
 		from public.fin_project_lines l left join public.fin_project_line_totals($1) lt on lt.project_line_id = l.id
 		where l.project_id = $1 order by l.sort, l.created_at`, id)
 	if err != nil {
@@ -269,8 +300,10 @@ func (s *Server) handleFinCreateProject(w http.ResponseWriter, r *http.Request) 
 		if l.Sort != nil {
 			sort = *l.Sort
 		}
-		if _, err := tx.Exec(ctx, `insert into public.fin_project_lines (project_id, name, category_id, planned, sort) values ($1, $2, $3, $4::numeric, $5)`,
-			id, strings.TrimSpace(*l.Name), l.CategoryID, finRound2(planned), sort); err != nil {
+		if _, err := tx.Exec(ctx, `insert into public.fin_project_lines (project_id, name, category_id, planned, sort, currency, rate, comment)
+			values ($1, $2, $3, $4::numeric, $5, coalesce($6, 'PLN'),
+			  case when coalesce($6, 'PLN') = 'PLN' then 1 else coalesce($7::numeric, `+fmt.Sprintf(finLineDefaultRate, "$8")+`) end, $9)`,
+			id, strings.TrimSpace(*l.Name), l.CategoryID, finRound2(planned), sort, l.Currency, l.Rate, v.OfficeID, finLineComment(l.Comment)); err != nil {
 			s.finFail(w, r, err)
 			return
 		}
@@ -432,18 +465,26 @@ func (s *Server) finWriteProjectLine(w http.ResponseWriter, r *http.Request, cre
 	}
 	if create {
 		if _, err := tx.Exec(ctx, `
-			insert into public.fin_project_lines (project_id, name, category_id, planned, sort)
-			values ($1, $2, $3, coalesce($4::numeric, 0), coalesce($5, (select coalesce(max(sort), 0) + 1 from public.fin_project_lines where project_id = $1)))
-		`, projectID, name, req.CategoryID, planned, req.Sort); err != nil {
+			insert into public.fin_project_lines (project_id, name, category_id, planned, sort, currency, rate, comment)
+			values ($1, $2, $3, coalesce($4::numeric, 0), coalesce($5, (select coalesce(max(sort), 0) + 1 from public.fin_project_lines where project_id = $1)),
+			  coalesce($6, 'PLN'), case when coalesce($6, 'PLN') = 'PLN' then 1 else coalesce($7::numeric, `+fmt.Sprintf(finLineDefaultRate, "$8")+`) end, $9)
+		`, projectID, name, req.CategoryID, planned, req.Sort, req.Currency, req.Rate, v.OfficeID, finLineComment(req.Comment)); err != nil {
 			s.finFail(w, r, err)
 			return
 		}
 	} else {
 		tag, err := tx.Exec(ctx, `
 			update public.fin_project_lines set name = coalesce($3, name), category_id = case when $4::boolean then $5 else category_id end,
-			  planned = coalesce($6::numeric, planned), sort = coalesce($7, sort)
+			  planned = coalesce($6::numeric, planned), sort = coalesce($7, sort),
+			  currency = coalesce($8, currency),
+			  rate = case when coalesce($8, currency) = 'PLN' then 1
+			    when $9::numeric is not null then $9::numeric
+			    when currency = 'PLN' then `+fmt.Sprintf(finLineDefaultRate, "$10")+`
+			    else rate end,
+			  comment = case when $11::boolean then $12 else comment end
 			where id = $1 and project_id = $2
-		`, lineID, projectID, name, req.CategoryID != nil, req.CategoryID, planned, req.Sort)
+		`, lineID, projectID, name, req.CategoryID != nil, req.CategoryID, planned, req.Sort,
+			req.Currency, req.Rate, v.OfficeID, req.Comment != nil, finLineComment(req.Comment))
 		if err != nil {
 			s.finFail(w, r, err)
 			return

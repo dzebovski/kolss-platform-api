@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.49.0
+  version: 2.50.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -3670,7 +3670,11 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         categoryId: { type: [string, 'null'], format: uuid }
-        planned: { type: number }
+        planned: { type: number, description: Amount in the line currency }
+        currency: { type: string, enum: [PLN, EUR], description: 2.50.0 }
+        rate: { type: number, description: 'PLN per unit; 1 for PLN, editable for EUR (2.50.0)' }
+        plannedPln: { type: number, description: 'planned × rate; every total uses it (2.50.0)' }
+        comment: { type: [string, 'null'], description: 2.50.0 }
         sort: { type: integer }
         actualPln: { type: number }
         remainingPln: { type: number }
@@ -3689,7 +3693,10 @@ components:
       additionalProperties: false
       properties:
         name: { type: string, maxLength: 120 }
-        planned: { type: number, minimum: 0 }
+        planned: { type: number, minimum: 0, description: Amount in the line currency }
+        currency: { type: string, enum: [PLN, EUR], description: 'Default PLN; PLN forces rate 1 (2.50.0)' }
+        rate: { type: number, exclusiveMinimum: 0, description: 'EUR only; default the office EUR rate (2.50.0)' }
+        comment: { type: [string, 'null'], maxLength: 1000, description: 'Empty clears it (2.50.0)' }
         categoryId: { type: [string, 'null'], format: uuid }
         sort: { type: integer }
     FinProjectRequest:
