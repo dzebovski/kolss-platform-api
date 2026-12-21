@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -133,15 +135,33 @@ func (s *Server) handleFinProjectSuggestions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tokens := finSuggestTokens(name, finDeref(code), finDeref(client))
-	items, err := finSuggestEntries(ctx, s, v.OfficeID.String(), tokens)
+	// ?skipped=1 lists the entries skipped for this project (to restore them); the default list
+	// leaves them out. Both answers carry the number of skipped entries still unlinked.
+	showSkipped := r.URL.Query().Get("skipped") == "1"
+	items, err := finSuggestEntries(ctx, s, v.OfficeID.String(), projectID.String(), tokens, showSkipped)
 	if err != nil {
 		s.finFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens, "items": items})
+	var skippedCount int
+	if err := s.pool.QueryRow(ctx, `
+		select count(*) from public.fin_project_suggestion_skips k
+		join public.fin_entries e on e.id = k.entry_id
+		where k.project_id = $1 and e.project_id is null and e.deleted_at is null`, projectID).Scan(&skippedCount); err != nil {
+		s.finFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tokens": tokens, "items": items, "skippedCount": skippedCount})
 }
 
-func finSuggestEntries(ctx context.Context, s *Server, officeID string, tokens []string) ([]json.RawMessage, error) {
+func finSuggestEntries(ctx context.Context, s *Server, officeID, projectID string, tokens []string, showSkipped bool) ([]json.RawMessage, error) {
+	base := `select ` + finEntryJSON + finEntryFrom + `
+		where e.office_id = $1::uuid and e.project_id is null and e.deleted_at is null and e.type in ('income', 'expense')`
+	if showSkipped {
+		return finQueryJSONList(ctx, s.pool, base+`
+		  and exists (select 1 from public.fin_project_suggestion_skips k where k.project_id = $2::uuid and k.entry_id = e.id)
+		order by e.occurred_on desc, e.created_at desc limit 100`, officeID, projectID)
+	}
 	if len(tokens) == 0 {
 		return []json.RawMessage{}, nil
 	}
@@ -150,10 +170,79 @@ func finSuggestEntries(ctx context.Context, s *Server, officeID string, tokens [
 		escaped[i] = finLikeEscape(t)
 	}
 	hay := strings.ReplaceAll(finFoldSQL, "%s", "coalesce(e.comment, '') || ' ' || coalesce(bl.counterparty, '')")
-	return finQueryJSONList(ctx, s.pool, `select `+finEntryJSON+finEntryFrom+`
-		where e.office_id = $1::uuid and e.project_id is null and e.deleted_at is null and e.type in ('income', 'expense')
-		  and exists (select 1 from unnest($2::text[]) t(tok) where `+hay+` like '%' || t.tok || '%')
-		order by e.occurred_on desc, e.created_at desc limit 100`, officeID, escaped)
+	return finQueryJSONList(ctx, s.pool, base+`
+		  and not exists (select 1 from public.fin_project_suggestion_skips k where k.project_id = $2::uuid and k.entry_id = e.id)
+		  and exists (select 1 from unnest($3::text[]) t(tok) where `+hay+` like '%' || t.tok || '%')
+		order by e.occurred_on desc, e.created_at desc limit 100`, officeID, projectID, escaped)
+}
+
+type finSuggestionSkipRequest struct {
+	EntryIDs []uuid.UUID `json:"entryIds"`
+	Skipped  *bool       `json:"skipped"`
+}
+
+// handleFinProjectSuggestionSkips: PUT /v1/finance/projects/{projectId}/suggestions/skips (manager).
+// skipped=true hides the entries from this project's suggestions for everyone; false restores them.
+// Idempotent: skipping twice or restoring an entry that was not skipped changes nothing.
+func (s *Server) handleFinProjectSuggestionSkips(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.finRequire(w, r, true)
+	if !ok {
+		return
+	}
+	projectID, ok := finUUIDParam(r, "projectId")
+	if !ok {
+		s.finNotFound(w, r)
+		return
+	}
+	var req finSuggestionSkipRequest
+	if _, err := finReadJSON(w, r, 64*1024, &req); err != nil {
+		s.finInvalid(w, r, map[string]string{"body": "Invalid JSON"})
+		return
+	}
+	fields := map[string]string{}
+	if len(req.EntryIDs) == 0 || len(req.EntryIDs) > 500 {
+		fields["entryIds"] = "1..500 ids"
+	}
+	if req.Skipped == nil {
+		fields["skipped"] = "Required"
+	}
+	if len(fields) > 0 {
+		s.finInvalid(w, r, fields)
+		return
+	}
+	ctx := r.Context()
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `select exists(select 1 from public.fin_projects where id = $1 and office_id = $2)`, projectID, v.OfficeID).Scan(&exists); err != nil {
+		s.finFail(w, r, err)
+		return
+	}
+	if !exists {
+		s.finNotFound(w, r)
+		return
+	}
+	var changed int64
+	if *req.Skipped {
+		tag, err := s.pool.Exec(ctx, `
+			insert into public.fin_project_suggestion_skips (project_id, entry_id, office_id, skipped_by)
+			select $1, e.id, e.office_id, $4 from public.fin_entries e
+			where e.id = any($2::uuid[]) and e.office_id = $3
+			on conflict do nothing`, projectID, req.EntryIDs, v.OfficeID, v.Actor.ID)
+		if err != nil {
+			s.finFail(w, r, err)
+			return
+		}
+		changed = tag.RowsAffected()
+	} else {
+		tag, err := s.pool.Exec(ctx, `
+			delete from public.fin_project_suggestion_skips where project_id = $1 and entry_id = any($2::uuid[])`,
+			projectID, req.EntryIDs)
+		if err != nil {
+			s.finFail(w, r, err)
+			return
+		}
+		changed = tag.RowsAffected()
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"changed": changed})
 }
 
 func finDeref(s *string) string {

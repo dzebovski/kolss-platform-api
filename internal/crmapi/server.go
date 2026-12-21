@@ -221,6 +221,7 @@ func (s *Server) RegisterRoutes(router chi.Router) {
 			r.Delete("/v1/finance/files/{fileId}", s.handleFinDeleteFile)
 			r.Get("/v1/finance/projects", s.handleFinListProjects)
 			r.Get("/v1/finance/projects/{projectId}/suggestions", s.handleFinProjectSuggestions)
+			r.Put("/v1/finance/projects/{projectId}/suggestions/skips", s.handleFinProjectSuggestionSkips)
 			r.Get("/v1/finance/crm-leads", s.handleFinCrmLeads)
 			r.Post("/v1/finance/projects", s.handleFinCreateProject)
 			r.Get("/v1/finance/projects/{projectId}", s.handleFinGetProject)
@@ -378,6 +379,7 @@ var crmCORSRoutePatterns = []string{
 	"/v1/finance/projects",
 	"/v1/finance/projects/{projectId}",
 	"/v1/finance/projects/{projectId}/suggestions",
+	"/v1/finance/projects/{projectId}/suggestions/skips",
 	"/v1/finance/crm-leads",
 	"/v1/finance/projects/{projectId}/lines",
 	"/v1/finance/projects/{projectId}/lines/{lineId}",

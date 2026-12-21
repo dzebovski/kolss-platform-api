@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KOLSS Platform API
-  version: 2.51.0
+  version: 2.52.0
   description: >
     CRM API, direct Meta Lead Ads ingestion, and text-only public contact forms for PL/UA sites.
     Lead creation atomically persists the CRM record and office notification outbox rows.
@@ -2884,10 +2884,35 @@ paths:
     get:
       tags: [Finance]
       operationId: getFinanceProjectSuggestions
-      summary: 'Unlinked income / expense entries whose comment or bank counterparty mentions the project, its CRM code or client (manager+, 2.51.0)'
+      summary: 'Unlinked income / expense entries whose comment or bank counterparty mentions the project, its CRM code or client, minus the ones skipped for this project (manager+, 2.51.0; skips 2.52.0)'
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: skipped, in: query, required: false, description: '1 = list the unlinked entries skipped for this project instead', schema: { type: string, enum: ['1'] } }
       responses:
-        '200': { description: Suggestions, content: { application/json: { schema: { type: object, required: [tokens, items], properties: { tokens: { type: array, items: { type: string } }, items: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } } } } } } }
+        '200': { description: Suggestions, content: { application/json: { schema: { type: object, required: [tokens, items, skippedCount], properties: { tokens: { type: array, items: { type: string } }, items: { type: array, items: { $ref: '#/components/schemas/FinEntryListItem' } }, skippedCount: { type: integer, description: Unlinked entries skipped for this project } } } } } }
+        '403': { $ref: '#/components/responses/CRMError' }
+        '404': { $ref: '#/components/responses/CRMError' }
+  /v1/finance/projects/{projectId}/suggestions/skips:
+    parameters:
+      - { name: projectId, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Finance]
+      operationId: setFinanceProjectSuggestionSkips
+      summary: 'Skip entries from this project''s suggestions for everyone (skipped=true) or restore them (false); idempotent (manager+, 2.52.0)'
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entryIds, skipped]
+              properties:
+                entryIds: { type: array, minItems: 1, maxItems: 500, items: { type: string, format: uuid } }
+                skipped: { type: boolean }
+      responses:
+        '200': { description: Rows changed, content: { application/json: { schema: { type: object, required: [changed], properties: { changed: { type: integer } } } } } }
+        '400': { $ref: '#/components/responses/CRMError' }
         '403': { $ref: '#/components/responses/CRMError' }
         '404': { $ref: '#/components/responses/CRMError' }
   /v1/finance/projects/{projectId}:

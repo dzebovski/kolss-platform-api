@@ -611,4 +611,36 @@ func TestFinanceCrmLinkDB(t *testing.T) {
 	if code != 200 || len(items) != 1 {
 		t.Fatalf("suggestions: %d %v", code, out)
 	}
+
+	// Skip hides it for this project; ?skipped=1 lists it; restore offers it again.
+	eid := items[0].(map[string]any)["id"].(string)
+	path := map[string]string{"projectId": pid}
+	skipURL := "/v1/finance/projects/" + pid + "/suggestions/skips"
+	if code, _ := env.call(env.basic, env.server.handleFinProjectSuggestionSkips, http.MethodPut, skipURL, path,
+		map[string]any{"entryIds": []string{eid}, "skipped": true}); code != 403 {
+		t.Fatalf("basic skip: %d", code)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinProjectSuggestionSkips, http.MethodPut, skipURL, path,
+		map[string]any{"entryIds": []string{eid}, "skipped": true}); code != 200 || out["changed"] != float64(1) {
+		t.Fatalf("skip: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinProjectSuggestions, http.MethodGet, "/v1/finance/projects/"+pid+"/suggestions", path, nil)
+	items, _ = out["items"].([]any)
+	if code != 200 || len(items) != 0 || out["skippedCount"] != float64(1) {
+		t.Fatalf("after skip: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinProjectSuggestions, http.MethodGet, "/v1/finance/projects/"+pid+"/suggestions?skipped=1", path, nil)
+	items, _ = out["items"].([]any)
+	if code != 200 || len(items) != 1 {
+		t.Fatalf("skipped list: %d %v", code, out)
+	}
+	if code, out := env.call(env.manager, env.server.handleFinProjectSuggestionSkips, http.MethodPut, skipURL, path,
+		map[string]any{"entryIds": []string{eid}, "skipped": false}); code != 200 || out["changed"] != float64(1) {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	code, out = env.call(env.manager, env.server.handleFinProjectSuggestions, http.MethodGet, "/v1/finance/projects/"+pid+"/suggestions", path, nil)
+	items, _ = out["items"].([]any)
+	if code != 200 || len(items) != 1 || out["skippedCount"] != float64(0) {
+		t.Fatalf("after restore: %d %v", code, out)
+	}
 }
